@@ -97,6 +97,8 @@ export interface UserAccountProfile {
   photoURL?: string;
   preferredLanguage: string;
   acceptedTerms: boolean;
+  role?: string;
+  isDeveloper?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

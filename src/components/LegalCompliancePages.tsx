@@ -19,15 +19,17 @@ export type LegalRoute = '/privacy' | '/terms' | '/delete-account';
 interface LegalCompliancePagesProps {
   route: LegalRoute;
   currentUser: User | null;
+  hasStudioAccess?: boolean;
   onNavigate: (path: string) => void;
   onAccountDeleted: () => void;
 }
 
-const LAST_UPDATED = 'December 3, 2026';
+const LAST_UPDATED = 'December 4, 2026';
 
 export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
   route,
   currentUser,
+  hasStudioAccess = false,
   onNavigate,
   onAccountDeleted,
 }) => {
@@ -125,10 +127,10 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('/')}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:border-white/25 whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:border-white/25 whitespace-nowrap cursor-pointer"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Back to Studio</span>
+          <span>{hasStudioAccess ? 'Back to Studio' : 'Back to Sign In'}</span>
         </button>
       </header>
 
@@ -167,19 +169,20 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
             <section className="space-y-3">
               <h2 className="text-lg font-semibold text-white">1. Information We Collect</h2>
               <p className="text-sm leading-relaxed text-[#CBD5E1]">
-                When you choose to create an account or sign in to CutPulse, we collect and store
-                only the minimum account information required to authenticate you and keep your
-                preferences:
+                Creating a CutPulse account and accepting our Terms of Service and Privacy Policy
+                are required before using the studio. We collect and store only the minimum account
+                information needed to authenticate you and keep your preferences:
               </p>
               <ul className="list-disc space-y-1.5 pl-5 text-sm text-[#CBD5E1]">
                 <li>Firebase Authentication unique user identifier (UID)</li>
                 <li>Email address and display name provided by your sign-in account</li>
                 <li>Optional profile photo URL (if provided by Google Sign-In)</li>
-                <li>Preferred interface language and Terms acceptance timestamp</li>
+                <li>Preferred interface language and Terms acceptance record</li>
               </ul>
               <p className="text-sm leading-relaxed text-[#94A3B8]">
-                You can also explore and edit videos without storing any project history in the
-                cloud. We do not sell your personal information or share it with data brokers.
+                Your video projects and exports are processed locally in your browser without
+                storing media history in the cloud. We do not sell your personal information or
+                share it with data brokers.
               </p>
             </section>
 

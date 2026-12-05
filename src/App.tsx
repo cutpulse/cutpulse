@@ -9,6 +9,7 @@ import {
   Share2,
   HelpCircle,
   MessageSquare,
+  Loader2,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
@@ -60,6 +61,7 @@ import { CapturedStillsView } from './components/CapturedStillsView';
 import { ClipsGalleryView } from './components/ClipsGalleryView';
 import { ExportManagerModal, type ActiveExportJob } from './components/ExportManagerModal';
 import { AccountModal } from './components/AccountModal';
+import { AuthGate } from './components/AuthGate';
 import { LegalCompliancePages, type LegalRoute } from './components/LegalCompliancePages';
 import { FeedbackModal } from './components/FeedbackModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -69,6 +71,10 @@ import {
   markOnboardingCompleted,
 } from './components/OnboardingTour';
 import { MAX_CLIPS_PER_BATCH, shareCutPulseApp } from './utils/guardrails';
+import {
+  evaluateClientDeveloperAccess,
+  verifyDeveloperStatusOnServer,
+} from './utils/admin';
 import studioPreviewImg from './assets/images/studio_preview_frame_1796163012233.jpg';
 
 type WorkspaceView = 'studio' | 'clips' | 'publishing' | 'stills';
@@ -92,6 +98,9 @@ export default function App() {
   // Firebase Account-Only Auth state (NEVER stores uploaded or exported videos)
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [accountProfile, setAccountProfile] = useState<UserAccountProfile | null>(null);
+  const [authClaims, setAuthClaims] = useState<Record<string, unknown> | null>(null);
+  const [serverDeveloperAccess, setServerDeveloperAccess] = useState<boolean | null>(null);
+  const [authResolved, setAuthResolved] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [view, setView] = useState<WorkspaceView>('studio');
@@ -160,6 +169,7 @@ export default function App() {
   const analysisAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const onboardingCheckedRef = useRef(false);
+  const prevDeveloperRef = useRef(false);
 
   const t = getTranslations(languageCode);
   const langMeta = getLanguageMeta(languageCode);
@@ -183,26 +193,67 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Firebase Auth listener — hydrates basic account profile only when signed in
+  // Firebase Auth listener — hydrates basic account profile, claims & server-verified Developer/Admin bypass
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setAuthUser(user);
       if (!user) {
         setAccountProfile(null);
+        setAuthClaims(null);
+        setServerDeveloperAccess(null);
+        setAuthResolved(true);
         return;
       }
       try {
-        const prof = await fetchUserProfile(user.uid);
-        setAccountProfile(prof);
+        const [prof, tokenResult, serverDev] = await Promise.all([
+          fetchUserProfile(user.uid).catch(() => null),
+          user.getIdTokenResult().catch(() => null),
+          verifyDeveloperStatusOnServer(user),
+        ]);
+        if (!active) return;
+        setAuthClaims(tokenResult?.claims ?? null);
+        setServerDeveloperAccess(serverDev ? serverDev.isDeveloper : null);
+        setAccountProfile((prev) => {
+          if (prof) return prof;
+          if (prev && prev.uid === user.uid && prev.acceptedTerms) return prev;
+          return null;
+        });
         if (prof?.preferredLanguage && prof.preferredLanguage.length >= 2) {
           setLanguageCode(prof.preferredLanguage);
         }
       } catch {
-        // Non-blocking on startup; profile sync retries when Account modal opens
+        if (!active) return;
+        setAccountProfile((prev) =>
+          prev && prev.uid === user.uid && prev.acceptedTerms ? prev : null
+        );
+      } finally {
+        if (active) setAuthResolved(true);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
+
+  const clientDevAccess = evaluateClientDeveloperAccess(authUser, accountProfile, authClaims);
+  const isDeveloper = Boolean(
+    authUser && (clientDevAccess.isDeveloper || serverDeveloperAccess === true)
+  );
+  const isAdmin = isDeveloper;
+  const hasStudioAccess = isDeveloper || Boolean(authUser && accountProfile?.acceptedTerms === true);
+
+  // Automatically disable forced CutPulse watermark for Developer/Admin (keep default on for regular users)
+  useEffect(() => {
+    if (isDeveloper && !prevDeveloperRef.current) {
+      setIncludeCutPulseWatermark(false);
+    } else if (!isDeveloper && prevDeveloperRef.current) {
+      setIncludeCutPulseWatermark(true);
+    }
+    prevDeveloperRef.current = isDeveloper;
+  }, [isDeveloper]);
 
   // Apply RTL/LTR document direction
   useEffect(() => {
@@ -226,8 +277,9 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2800);
   }, []);
 
-  // Auto-trigger lightweight 4-step onboarding tour once for first-time studio visitors
+  // Auto-trigger lightweight 4-step onboarding tour once AFTER regular user signs in & accepts Terms (skipped for Developer/Admin)
   useEffect(() => {
+    if (!hasStudioAccess || isDeveloper) return;
     if (onboardingCheckedRef.current) return;
     if (getLegalRoute(pathname)) return;
     onboardingCheckedRef.current = true;
@@ -238,7 +290,7 @@ export default function App() {
       }, 450);
       return () => window.clearTimeout(timer);
     }
-  }, [authUser?.uid, pathname]);
+  }, [authUser?.uid, hasStudioAccess, isDeveloper, pathname]);
 
   const handleCompleteOrSkipTour = useCallback(() => {
     markOnboardingCompleted(authUser?.uid);
@@ -271,7 +323,7 @@ export default function App() {
         setClipCount(1);
         return;
       }
-      if (nextCount > MAX_CLIPS_PER_BATCH) {
+      if (!isDeveloper && nextCount > MAX_CLIPS_PER_BATCH) {
         setClipCount(MAX_CLIPS_PER_BATCH);
         showToast(
           `Batch limit is ${MAX_CLIPS_PER_BATCH} clips per project to keep your browser smooth.`
@@ -280,7 +332,7 @@ export default function App() {
       }
       setClipCount(Math.max(1, Math.round(nextCount)));
     },
-    [showToast]
+    [isDeveloper, showToast]
   );
 
   useEffect(() => {
@@ -385,6 +437,7 @@ export default function App() {
           platforms: selectedPlatforms,
           focusPrompt: promptToUse,
           autoEdit: autoEditOptions,
+          unlimited: isDeveloper,
           onProgress: (pct, phase) => {
             setUploadProgress(pct);
             setAnalysisPhase(phase);
@@ -454,6 +507,7 @@ export default function App() {
       clipCount,
       defaultAspectForPlatforms,
       focusPrompt,
+      isDeveloper,
       maxClipDuration,
       minClipDuration,
       selectedPlatforms,
@@ -590,14 +644,14 @@ export default function App() {
           );
         }
         const contentLen = Number(res.headers.get('content-length') || '0');
-        if (contentLen > 250 * 1024 * 1024) {
+        if (!isDeveloper && contentLen > 250 * 1024 * 1024) {
           throw new Error(
             'Linked video exceeds the 250 MB browser memory limit. Please upload a smaller file or shorter segment.'
           );
         }
 
         const blob = await res.blob();
-        if (blob.size > 250 * 1024 * 1024) {
+        if (!isDeveloper && blob.size > 250 * 1024 * 1024) {
           throw new Error('Linked video exceeds the 250 MB browser memory limit.');
         }
 
@@ -618,7 +672,7 @@ export default function App() {
         setIsLoadingUrl(false);
       }
     },
-    [loadVideoFile]
+    [isDeveloper, loadVideoFile]
   );
 
   const handleSelectMusicFile = useCallback(
@@ -629,7 +683,7 @@ export default function App() {
         showToast('Please pick a valid audio file (MP3, WAV, M4A, AAC, OGG)');
         return;
       }
-      if (file.size > 40 * 1024 * 1024) {
+      if (!isDeveloper && file.size > 40 * 1024 * 1024) {
         showToast('Background music track must be under 40 MB');
         return;
       }
@@ -669,7 +723,7 @@ export default function App() {
       });
       showToast(`Added music track: ${file.name}`);
     },
-    [showToast]
+    [isDeveloper, showToast]
   );
 
   const handleRemoveMusicTrack = useCallback(() => {
@@ -921,7 +975,7 @@ export default function App() {
 
   const handleSplitClipAtPlayhead = useCallback(() => {
     if (!activeClip) return;
-    if (clips.length >= MAX_CLIPS_PER_BATCH) {
+    if (!isDeveloper && clips.length >= MAX_CLIPS_PER_BATCH) {
       showToast(
         `Clip batch limit reached (max ${MAX_CLIPS_PER_BATCH} clips) to keep your browser responsive.`
       );
@@ -977,11 +1031,11 @@ export default function App() {
     });
     setActiveClipId(secondId);
     showToast(`Split clip at ${formatTimecode(splitPoint)}`);
-  }, [activeClip, clips.length, commitClipsChange, currentTime, showToast]);
+  }, [activeClip, clips.length, commitClipsChange, currentTime, isDeveloper, showToast]);
 
   const handleDuplicateClip = useCallback(() => {
     if (!activeClip) return;
-    if (clips.length >= MAX_CLIPS_PER_BATCH) {
+    if (!isDeveloper && clips.length >= MAX_CLIPS_PER_BATCH) {
       showToast(
         `Clip batch limit reached (max ${MAX_CLIPS_PER_BATCH} clips) to keep your browser responsive.`
       );
@@ -1003,11 +1057,11 @@ export default function App() {
     commitClipsChange((prev) => [...prev, duplicate]);
     setActiveClipId(dupId);
     showToast('Duplicated active clip');
-  }, [activeClip, clips.length, commitClipsChange, showToast]);
+  }, [activeClip, clips.length, commitClipsChange, isDeveloper, showToast]);
 
   const handleAddCustomClip = useCallback(() => {
     if (!videoSource) return;
-    if (clips.length >= MAX_CLIPS_PER_BATCH) {
+    if (!isDeveloper && clips.length >= MAX_CLIPS_PER_BATCH) {
       showToast(
         `Clip batch limit reached (max ${MAX_CLIPS_PER_BATCH} clips) to keep your browser responsive.`
       );
@@ -1042,6 +1096,7 @@ export default function App() {
     commitClipsChange,
     currentTime,
     defaultAspectForPlatforms,
+    isDeveloper,
     maxClipDuration,
     minClipDuration,
     seekTo,
@@ -1068,7 +1123,7 @@ export default function App() {
   // Full Pro Keyboard Shortcuts in Studio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (getLegalRoute(pathname) || accountModalOpen || feedbackModalOpen) return;
+      if (!hasStudioAccess || getLegalRoute(pathname) || accountModalOpen || feedbackModalOpen) return;
       if (view !== 'studio' || !videoSource) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1123,6 +1178,7 @@ export default function App() {
     handleStepFrame,
     handleUndo,
     handleUpdateClipRange,
+    hasStudioAccess,
     pathname,
     togglePlay,
     videoSource,
@@ -1420,13 +1476,67 @@ export default function App() {
       <LegalCompliancePages
         route={legalRoute}
         currentUser={authUser}
+        hasStudioAccess={hasStudioAccess}
         onNavigate={navigatePath}
         onAccountDeleted={() => {
           setAccountProfile(null);
-          setStills([]);
+          handleResetProject();
           showToast('CutPulse account permanently deleted');
         }}
       />
+    );
+  }
+
+  // Wait for Firebase Auth + Firestore profile verification before showing Studio or Gate
+  if (!authResolved) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#0B0D12] px-6 text-[#F1F5F9]">
+        <CutPulseLogo variant="navbar" />
+        <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#A3F01C]" />
+          <span>Checking account session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Mandatory Account + Terms & Privacy Policy Gate — bypassed automatically when verified Developer/Admin is signed in
+  if (!hasStudioAccess) {
+    return (
+      <>
+        <AuthGate
+          authUser={authUser}
+          languageCode={languageCode}
+          onAuthenticated={(syncedProfile) => {
+            setAccountProfile(syncedProfile);
+            if (syncedProfile.preferredLanguage && syncedProfile.preferredLanguage.length >= 2) {
+              setLanguageCode(syncedProfile.preferredLanguage);
+            }
+          }}
+          onDeveloperAuthenticated={(devUser) => {
+            setAuthUser(devUser);
+            setServerDeveloperAccess(true);
+            setAuthResolved(true);
+          }}
+          onSignedOut={() => {
+            setAccountProfile(null);
+            setAuthClaims(null);
+            setServerDeveloperAccess(null);
+            handleResetProject();
+          }}
+          onNavigateLegal={(path) => navigatePath(path)}
+          onToast={showToast}
+        />
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-5 right-5 z-50 rounded-lg border border-white/15 bg-[#171C28] px-4 py-2.5 text-xs font-medium text-white shadow-xl"
+          >
+            {toastMessage}
+          </div>
+        )}
+      </>
     );
   }
 
@@ -1605,6 +1715,16 @@ export default function App() {
             <HelpCircle className="h-4 w-4" />
           </button>
 
+          {/* Subtle Developer / Admin Unlimited Mode Indicator (visible ONLY to verified developer) */}
+          {isAdmin && (
+            <span
+              title="Developer / Admin Bypass Active: unlimited usage, no watermark, no onboarding/terms gates"
+              className="hidden items-center rounded-md border border-[#A3E635]/40 bg-[#A3E635]/12 px-2 py-1 font-mono text-[10px] font-semibold tracking-wider text-[#A3E635] whitespace-nowrap shrink-0 sm:inline-flex"
+            >
+              DEV / UNLIMITED
+            </span>
+          )}
+
           {/* Create Account / Signed-In Profile Button */}
           <button
             type="button"
@@ -1715,6 +1835,7 @@ export default function App() {
             t={t}
             aiLanguage={aiLanguage}
             authUser={authUser}
+            isDeveloper={isDeveloper}
             clips={clips}
             activeClip={activeClip}
             onSelectClip={handleSelectClip}
@@ -1770,6 +1891,7 @@ export default function App() {
               onGenerateDemoVideo={handleGenerateDemoVideo}
               demoProgress={demoProgress}
               errorMessage={intakeError}
+              isDeveloper={isDeveloper}
             />
             {/* Clean Legal, Feedback & Guide Footer */}
             <footer className="border-t border-white/[0.06] px-6 py-4 text-center text-xs text-[#64748B]">
@@ -1844,6 +1966,7 @@ export default function App() {
               onAddCustomClip={handleAddCustomClip}
               onReanalyze={() => runAiAnalysis(videoSource)}
               onOpenAllClips={() => setView('clips')}
+              isDeveloper={isDeveloper}
             />
 
             {/* Center Pane: Live WYSIWYG Canvas Monitor + NLE Timeline */}
@@ -2079,6 +2202,7 @@ export default function App() {
               onCancelExport={handleCancelExport}
               onCaptureFrame={handleCaptureFrame}
               onDownloadSrt={handleDownloadSrt}
+              isDeveloper={isDeveloper}
             />
           </div>
         )}
@@ -2089,9 +2213,18 @@ export default function App() {
         open={accountModalOpen}
         user={authUser}
         profile={accountProfile}
+        isDeveloper={isDeveloper}
         languageCode={languageCode}
         onClose={() => setAccountModalOpen(false)}
-        onProfileUpdated={setAccountProfile}
+        onProfileUpdated={(nextProfile) => {
+          setAccountProfile(nextProfile);
+          if (!nextProfile) {
+            setAuthClaims(null);
+            setServerDeveloperAccess(null);
+            setOnboardingOpen(false);
+            handleResetProject();
+          }
+        }}
         onNavigateLegal={(path) => navigatePath(path)}
         onOpenFeedback={() => setFeedbackModalOpen(true)}
         onReplayGuide={handleReplayGuide}

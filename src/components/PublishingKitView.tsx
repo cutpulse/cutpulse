@@ -10,6 +10,7 @@ import {
   getAiQuotaStatus,
   recordAiUsage,
 } from '../utils/guardrails';
+import { getAuthBearerHeaders } from '../utils/admin';
 
 import type { UIStrings } from '../i18n/translations';
 
@@ -17,6 +18,7 @@ interface PublishingKitViewProps {
   t: UIStrings;
   aiLanguage: string;
   authUser: User | null;
+  isDeveloper?: boolean;
   clips: VideoClip[];
   activeClip: VideoClip | null;
   onSelectClip: (clipId: string) => void;
@@ -37,6 +39,7 @@ export const PublishingKitView: React.FC<PublishingKitViewProps> = ({
   t,
   aiLanguage,
   authUser,
+  isDeveloper = false,
   clips,
   activeClip,
   onSelectClip,
@@ -89,22 +92,28 @@ export const PublishingKitView: React.FC<PublishingKitViewProps> = ({
       return;
     }
 
-    // Enforce per-session & daily AI quota cap cleanly
-    const currentQuota = getAiQuotaStatus();
-    setQuota(currentQuota);
-    if (!currentQuota.allowed) {
-      applyLocalFallback(
-        currentQuota.reason ||
-          'Optional AI copy limit reached — generated clean local copy instead.'
-      );
-      return;
+    // Enforce per-session & daily AI quota cap cleanly for regular users (bypassed for Developer/Admin)
+    if (!isDeveloper) {
+      const currentQuota = getAiQuotaStatus();
+      setQuota(currentQuota);
+      if (!currentQuota.allowed) {
+        applyLocalFallback(
+          currentQuota.reason ||
+            'Optional AI copy limit reached — generated clean local copy instead.'
+        );
+        return;
+      }
     }
 
     setIsGenerating(true);
     try {
+      const authHeaders = await getAuthBearerHeaders(authUser);
       const res = await fetch('/api/generate-copy', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
         body: JSON.stringify({
           title: activeClip.title,
           summary: activeClip.summary,
@@ -124,7 +133,7 @@ export const PublishingKitView: React.FC<PublishingKitViewProps> = ({
 
       if (res.ok && data.publishingKit) {
         onUpdatePublishingKit(activeClip.id, data.publishingKit);
-        if (!data.fallbackUsed) {
+        if (!data.fallbackUsed && !isDeveloper) {
           setQuota(recordAiUsage());
         } else if (data.notice) {
           setNotice(data.notice);
@@ -279,9 +288,11 @@ export const PublishingKitView: React.FC<PublishingKitViewProps> = ({
       {/* Quiet Optional AI Quota Status */}
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
         <span>
-          {authUser
-            ? `Optional AI rewrites remaining: ${quota.sessionRemaining}/${AI_SESSION_LIMIT} this session · ${quota.dailyRemaining}/${AI_DAILY_LIMIT} today`
-            : 'Core local copy templates work free without sign-in. Sign in to use optional AI rewrites.'}
+          {isDeveloper
+            ? 'Developer Bypass active · Unlimited AI copy rewrites unlocked'
+            : authUser
+              ? `Optional AI rewrites remaining: ${quota.sessionRemaining}/${AI_SESSION_LIMIT} this session · ${quota.dailyRemaining}/${AI_DAILY_LIMIT} today`
+              : 'Core local copy templates work free without sign-in. Sign in to use optional AI rewrites.'}
         </span>
         <span className="text-[#64748B]">Local video clipping, stills &amp; exports are always unlimited</span>
       </div>

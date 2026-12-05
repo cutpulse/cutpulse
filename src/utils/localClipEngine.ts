@@ -143,6 +143,7 @@ export interface LocalClipDetectionOptions {
   platforms: PlatformTarget[];
   focusPrompt?: string;
   autoEdit?: AutoEditOptions;
+  unlimited?: boolean;
   onProgress?: (percent: number, phase: string) => void;
   signal?: AbortSignal;
 }
@@ -403,11 +404,12 @@ export async function detectLocalHighlightClips(
     focusPrompt,
     autoEdit = DEFAULT_AUTO_EDIT,
     onProgress,
+    unlimited = false,
     signal,
   } = opts;
 
   const safeDuration = Number.isFinite(duration) && duration > 0.5 ? duration : 10;
-  const targetCount = Math.max(1, Math.min(20, Math.round(clipCount || 4)));
+  const targetCount = Math.max(1, Math.min(unlimited ? 100 : 20, Math.round(clipCount || 4)));
   const effMin = Math.max(1.5, Math.min(minClipDuration, Math.max(1.5, safeDuration * 0.85)));
   const effMax = Math.max(effMin + 0.5, Math.min(maxClipDuration, safeDuration));
   const preferredLen = Math.min(safeDuration, (effMin + effMax) / 2);

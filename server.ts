@@ -15,9 +15,195 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_VIDEO_UPLOAD_BYTES = 45 * 1024 * 1024; // 45 MB direct upload cap
 const MAX_EXPORT_SOURCE_BYTES = 200 * 1024 * 1024; // 200 MB direct FFmpeg export cap
+const DEV_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB developer/admin bypass cap
 const INLINE_VIDEO_LIMIT_BYTES = 12 * 1024 * 1024; // 12 MB fast inline bypass
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+const DEFAULT_ADMIN_EMAILS = ['sainathbhange5@gmail.com'];
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedFirebaseProjectId: string | null = null;
+function getFirebaseProjectId(): string {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  if (process.env.FIREBASE_PROJECT_ID) {
+    cachedFirebaseProjectId = process.env.FIREBASE_PROJECT_ID.trim();
+    return cachedFirebaseProjectId;
+  }
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const raw = fs.readFileSync(configPath, 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    if (parsed.projectId) {
+      cachedFirebaseProjectId = parsed.projectId.trim();
+      return cachedFirebaseProjectId;
+    }
+  } catch {
+    // Fallback if config file is unavailable
+  }
+  return '';
+}
+
+function parseAdminCsv(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function getServerAdminEmails(): Set<string> {
+  const configured = [
+    ...parseAdminCsv(process.env.ADMIN_EMAILS),
+    ...parseAdminCsv(process.env.VITE_ADMIN_EMAILS),
+  ].map((email) => email.toLowerCase());
+  const list = configured.length > 0 ? configured : DEFAULT_ADMIN_EMAILS;
+  return new Set(list);
+}
+
+function getServerAdminUids(): Set<string> {
+  return new Set([
+    ...parseAdminCsv(process.env.ADMIN_UIDS),
+    ...parseAdminCsv(process.env.VITE_ADMIN_UIDS),
+  ]);
+}
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (cachedGoogleCerts && cachedGoogleCerts.expiresAt > Date.now()) {
+    return cachedGoogleCerts.certs;
+  }
+  const response = await fetch(FIREBASE_CERTS_URL);
+  if (!response.ok) {
+    throw new Error(`Unable to fetch Firebase public certificates (HTTP ${response.status}).`);
+  }
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  const certs = (await response.json()) as Record<string, string>;
+  cachedGoogleCerts = {
+    certs,
+    expiresAt: Date.now() + maxAgeSec * 1000,
+  };
+  return certs;
+}
+
+interface VerifiedFirebaseClaims {
+  sub: string;
+  email?: string;
+  email_verified?: boolean;
+  role?: string;
+  admin?: boolean;
+  isDeveloper?: boolean;
+  aud?: string;
+  iss?: string;
+  exp?: number;
+  iat?: number;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const json = Buffer.from(padded, 'base64').toString('utf8');
+  return JSON.parse(json) as T;
+}
+
+async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebaseClaims | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  const projectId = getFirebaseProjectId();
+  if (!projectId) return null;
+
+  try {
+    const [encodedHeader, encodedPayload, encodedSignature] = parts;
+    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(encodedHeader);
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const certs = await fetchFirebasePublicCerts();
+    const pemCert = certs[header.kid];
+    if (!pemCert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${encodedHeader}.${encodedPayload}`);
+    verifier.end();
+
+    const sigBuffer = Buffer.from(
+      encodedSignature.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64'
+    );
+    if (!verifier.verify(pemCert, sigBuffer)) return null;
+
+    const payload = decodeBase64UrlJson<VerifiedFirebaseClaims>(encodedPayload);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !payload.sub ||
+      payload.aud !== projectId ||
+      payload.iss !== `https://securetoken.google.com/${projectId}` ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300
+    ) {
+      return null;
+    }
+
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export interface ServerDeveloperContext {
+  authenticated: boolean;
+  isDeveloper: boolean;
+  isAdmin: boolean;
+  uid: string | null;
+  email: string | null;
+  source: 'email' | 'uid' | 'claim' | 'none';
+}
+
+async function resolveDeveloperBypass(req: Request): Promise<ServerDeveloperContext> {
+  const claims = await verifyFirebaseBearerToken(req);
+  if (!claims) {
+    return {
+      authenticated: false,
+      isDeveloper: false,
+      isAdmin: false,
+      uid: null,
+      email: null,
+      source: 'none',
+    };
+  }
+
+  const email = (claims.email || '').trim().toLowerCase();
+  const uid = claims.sub;
+
+  if (claims.role === 'admin' || claims.admin === true || claims.isDeveloper === true) {
+    return { authenticated: true, isDeveloper: true, isAdmin: true, uid, email: email || null, source: 'claim' };
+  }
+  if (getServerAdminUids().has(uid)) {
+    return { authenticated: true, isDeveloper: true, isAdmin: true, uid, email: email || null, source: 'uid' };
+  }
+  if (email && claims.email_verified === true && getServerAdminEmails().has(email)) {
+    return { authenticated: true, isDeveloper: true, isAdmin: true, uid, email, source: 'email' };
+  }
+
+  return {
+    authenticated: true,
+    isDeveloper: false,
+    isAdmin: false,
+    uid,
+    email: email || null,
+    source: 'none',
+  };
+}
 
 interface TempFileEntry {
   filePath: string;
@@ -448,10 +634,48 @@ const upload = multer({
   },
 });
 
+const devUpload = multer({
+  storage: uploadStorage,
+  limits: {
+    fileSize: DEV_MAX_UPLOAD_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (!isAcceptedVideoFile(file)) {
+      cb(new Error(`Unsupported video format (${file.mimetype || 'unknown'}). Please upload MP4, WebM, MOV, or M4V.`));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
 const exportSourceUpload = multer({
   storage: uploadStorage,
   limits: {
     fileSize: MAX_EXPORT_SOURCE_BYTES,
+    files: 2,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (file.fieldname === 'music') {
+      if (isAcceptedAudioFile(file)) {
+        cb(null, true);
+        return;
+      }
+      cb(new Error(`Unsupported audio track format (${file.mimetype || 'unknown'}). Use MP3, WAV, M4A, AAC, or OGG.`));
+      return;
+    }
+    if (isAcceptedVideoFile(file)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error(`Unsupported video format (${file.mimetype || 'unknown'}).`));
+  },
+});
+
+const devExportSourceUpload = multer({
+  storage: uploadStorage,
+  limits: {
+    fileSize: DEV_MAX_UPLOAD_BYTES,
     files: 2,
   },
   fileFilter: (_req, file, cb) => {
@@ -478,6 +702,25 @@ const transcodeUpload = multer({
   }),
   limits: {
     fileSize: 160 * 1024 * 1024, // 160 MB max intermediate clip capture
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    const baseMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (baseMime === 'video/webm' || baseMime === 'video/mp4' || baseMime === 'application/octet-stream') {
+      cb(null, true);
+      return;
+    }
+    cb(new Error(`Unsupported intermediate recording type: ${file.mimetype}`));
+  },
+});
+
+const devTranscodeUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, _file, cb) => cb(null, `cutpulse_raw_${crypto.randomUUID()}.webm`),
+  }),
+  limits: {
+    fileSize: DEV_MAX_UPLOAD_BYTES,
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
@@ -829,6 +1072,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Server-verified Developer / Admin Bypass status check (cryptographically verifies Firebase ID token)
+  app.get('/api/auth/admin-status', async (req: Request, res: Response) => {
+    const ctx = await resolveDeveloperBypass(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      authenticated: ctx.authenticated,
+      isDeveloper: ctx.isDeveloper,
+      isAdmin: ctx.isAdmin,
+      source: ctx.source,
+    });
+  });
+
   // Google Play Store Trusted Web Activity (TWA) Digital Asset Links verification.
   // Set ANDROID_PACKAGE_NAME and ANDROID_SHA256_CERT_FINGERPRINTS in Railway Variables.
   app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
@@ -858,9 +1113,12 @@ async function startServer() {
     ]);
   });
 
-  // 1. Direct multimodal video analysis (fast inline for <=12MB, Gemini Files API for 12-45MB)
-  app.post('/api/analyze-video', (req: Request, res: Response, next: NextFunction) => {
-    upload.single('video')(req, res, (err: unknown) => {
+  // 1. Direct multimodal video analysis (fast inline for <=12MB, Gemini Files API for 12-45MB; unlimited for verified developer)
+  app.post('/api/analyze-video', async (req: Request, res: Response, next: NextFunction) => {
+    const devCtx = await resolveDeveloperBypass(req);
+    (req as Request & { isDeveloper?: boolean }).isDeveloper = devCtx.isDeveloper;
+    const activeUpload = devCtx.isDeveloper ? devUpload : upload;
+    activeUpload.single('video')(req, res, (err: unknown) => {
       if (err) {
         const message = err instanceof Error ? err.message : 'File upload failed.';
         res.status(400).json({ error: message });
@@ -869,6 +1127,7 @@ async function startServer() {
       next();
     });
   }, async (req: Request, res: Response) => {
+    const isDeveloper = Boolean((req as Request & { isDeveloper?: boolean }).isDeveloper);
     const uploadedFile = req.file;
     if (!uploadedFile) {
       res.status(400).json({ error: 'No video file provided.' });
@@ -878,12 +1137,18 @@ async function startServer() {
     let geminiFileName: string | null = null;
     let keepUploadedFile = false;
     try {
-      const duration = Math.max(1, Math.min(7200, Number(req.body.duration) || 30));
-      const clipCount = Math.max(1, Math.min(15, Math.round(Number(req.body.clipCount) || 4)));
-      const minClipDuration = Math.max(2, Math.min(180, Number(req.body.minClipDuration) || 10));
+      const duration = Math.max(1, Math.min(isDeveloper ? 86400 : 7200, Number(req.body.duration) || 30));
+      const clipCount = Math.max(
+        1,
+        Math.min(isDeveloper ? 100 : 15, Math.round(Number(req.body.clipCount) || 4))
+      );
+      const minClipDuration = Math.max(
+        2,
+        Math.min(isDeveloper ? 3600 : 180, Number(req.body.minClipDuration) || 10)
+      );
       const maxClipDuration = Math.max(
         minClipDuration + 1,
-        Math.min(300, Number(req.body.maxClipDuration) || 30)
+        Math.min(isDeveloper ? 7200 : 300, Number(req.body.maxClipDuration) || 30)
       );
       const language = String(req.body.language ?? 'English').trim().slice(0, 60) || 'English';
       const focusPrompt = String(req.body.focusPrompt ?? '').trim().slice(0, 500);
@@ -1177,12 +1442,13 @@ async function startServer() {
       };
     };
 
-    // Lightweight per-IP daily quota protection
+    // Lightweight per-IP daily quota protection (bypassed for verified Developer / Admin)
+    const devCtx = await resolveDeveloperBypass(req);
     const ipKey = String(req.ip || req.socket.remoteAddress || 'anon');
     const todayKey = new Date().toISOString().slice(0, 10);
     const prevQuota = copyQuotaByIp.get(ipKey);
     const usedToday = prevQuota && prevQuota.day === todayKey ? prevQuota.count : 0;
-    if (usedToday >= SERVER_DAILY_COPY_CAP) {
+    if (!devCtx.isDeveloper && usedToday >= SERVER_DAILY_COPY_CAP) {
       res.json({
         publishingKit: buildServerFallbackKit(),
         fallbackUsed: true,
@@ -1217,8 +1483,10 @@ async function startServer() {
 
       const rawText = (response.text ?? '').trim();
       const publishingKit = JSON.parse(rawText || '{}');
-      copyQuotaByIp.set(ipKey, { day: todayKey, count: usedToday + 1 });
-      res.json({ publishingKit, fallbackUsed: false });
+      if (!devCtx.isDeveloper) {
+        copyQuotaByIp.set(ipKey, { day: todayKey, count: usedToday + 1 });
+      }
+      res.json({ publishingKit, fallbackUsed: false, developerBypass: devCtx.isDeveloper });
     } catch (err) {
       const { status } = formatApiError(err);
       const notice =
@@ -1234,8 +1502,10 @@ async function startServer() {
   });
 
   // 4. FFmpeg MP4 Mastering: converts captured browser stream into universally playable H.264 + AAC faststart MP4
-  app.post('/api/transcode-mp4', (req: Request, res: Response, next: NextFunction) => {
-    transcodeUpload.single('clip')(req, res, (err: unknown) => {
+  app.post('/api/transcode-mp4', async (req: Request, res: Response, next: NextFunction) => {
+    const devCtx = await resolveDeveloperBypass(req);
+    const activeUpload = devCtx.isDeveloper ? devTranscodeUpload : transcodeUpload;
+    activeUpload.single('clip')(req, res, (err: unknown) => {
       if (err) {
         const message = err instanceof Error ? err.message : 'Clip upload failed for mastering.';
         res.status(400).json({ error: message });
@@ -1344,8 +1614,11 @@ async function startServer() {
   });
 
   // 5. Direct Server-Side FFmpeg Clip Export (fast H.264+AAC MP4 or MP3 audio, full pro video editor pipeline)
-  app.post('/api/export-clip', (req: Request, res: Response, next: NextFunction) => {
-    exportSourceUpload.fields([
+  app.post('/api/export-clip', async (req: Request, res: Response, next: NextFunction) => {
+    const devCtx = await resolveDeveloperBypass(req);
+    (req as Request & { isDeveloper?: boolean }).isDeveloper = devCtx.isDeveloper;
+    const activeUpload = devCtx.isDeveloper ? devExportSourceUpload : exportSourceUpload;
+    activeUpload.fields([
       { name: 'video', maxCount: 1 },
       { name: 'music', maxCount: 1 },
     ])(req, res, (err: unknown) => {
@@ -1359,12 +1632,13 @@ async function startServer() {
   }, async (req: Request, res: Response) => {
     pruneExpiredTempFiles();
 
+    const isDeveloper = Boolean((req as Request & { isDeveloper?: boolean }).isDeveloper);
     const filesMap = (req.files ?? {}) as Record<string, Express.Multer.File[] | undefined>;
     const uploadedVideo = filesMap.video?.[0];
     const uploadedMusic = filesMap.music?.[0];
 
-    // Enforce 40MB cap on optional music file
-    if (uploadedMusic && uploadedMusic.size > 40 * 1024 * 1024) {
+    // Enforce 40MB cap on optional music file for regular users (bypassed for verified developer)
+    if (!isDeveloper && uploadedMusic && uploadedMusic.size > 40 * 1024 * 1024) {
       fs.promises.unlink(uploadedMusic.path).catch(() => {});
       if (uploadedVideo) fs.promises.unlink(uploadedVideo.path).catch(() => {});
       res.status(400).json({ error: 'Background music file exceeds 40 MB limit.' });
@@ -2030,8 +2304,23 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

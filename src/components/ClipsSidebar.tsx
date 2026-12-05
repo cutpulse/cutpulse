@@ -24,6 +24,7 @@ interface ClipsSidebarProps {
   onAddCustomClip: () => void;
   onReanalyze: () => void;
   onOpenAllClips: () => void;
+  isDeveloper?: boolean;
 }
 
 const PLATFORM_SHORT: Record<PlatformTarget, string> = {
@@ -53,6 +54,7 @@ export const ClipsSidebar: React.FC<ClipsSidebarProps> = ({
   onAddCustomClip,
   onReanalyze,
   onOpenAllClips,
+  isDeveloper = false,
 }) => {
   const [showSetupBox, setShowSetupBox] = useState(false);
 
@@ -108,15 +110,18 @@ export const ClipsSidebar: React.FC<ClipsSidebarProps> = ({
         <div className="space-y-3 border-b border-white/[0.08] bg-[#141925] p-3.5">
           <div className="grid grid-cols-3 gap-2">
             <label className="block">
-              <span className="block text-[11px] text-[#94A3B8]">Clips (max 20)</span>
+              <span className="block text-[11px] text-[#94A3B8]">
+                {isDeveloper ? 'Clips (unlimited)' : 'Clips (max 20)'}
+              </span>
               <input
                 type="number"
                 min={1}
-                max={20}
+                max={isDeveloper ? 100 : 20}
                 value={clipCount}
-                onChange={(e) =>
-                  onClipCountChange(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
-                }
+                onChange={(e) => {
+                  const raw = Number(e.target.value) || 1;
+                  onClipCountChange(isDeveloper ? Math.max(1, raw) : Math.max(1, Math.min(20, raw)));
+                }}
                 className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D12] px-2 py-1.5 font-mono text-xs tabular-nums text-white focus:border-[#A3F01C] focus:outline-none"
               />
             </label>
@@ -125,10 +130,11 @@ export const ClipsSidebar: React.FC<ClipsSidebarProps> = ({
               <input
                 type="number"
                 min={2}
-                max={180}
+                max={isDeveloper ? 3600 : 180}
                 value={minClipDuration}
                 onChange={(e) => {
-                  const nextMin = Math.max(2, Math.min(180, Number(e.target.value) || 2));
+                  const maxAllowedMin = isDeveloper ? 3600 : 180;
+                  const nextMin = Math.max(2, Math.min(maxAllowedMin, Number(e.target.value) || 2));
                   onMinClipDurationChange(nextMin);
                   if (maxClipDuration <= nextMin) onMaxClipDurationChange(nextMin + 5);
                 }}
@@ -140,11 +146,14 @@ export const ClipsSidebar: React.FC<ClipsSidebarProps> = ({
               <input
                 type="number"
                 min={3}
-                max={300}
+                max={isDeveloper ? 7200 : 300}
                 value={maxClipDuration}
                 onChange={(e) =>
                   onMaxClipDurationChange(
-                    Math.max(minClipDuration + 1, Math.min(300, Number(e.target.value) || 15))
+                    Math.max(
+                      minClipDuration + 1,
+                      Math.min(isDeveloper ? 7200 : 300, Number(e.target.value) || 15)
+                    )
                   )
                 }
                 className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D12] px-2 py-1.5 font-mono text-xs tabular-nums text-white focus:border-[#A3F01C] focus:outline-none"

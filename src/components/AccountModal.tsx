@@ -27,6 +27,7 @@ interface AccountModalProps {
   open: boolean;
   user: User | null;
   profile: UserAccountProfile | null;
+  isDeveloper?: boolean;
   languageCode: string;
   onClose: () => void;
   onProfileUpdated: (profile: UserAccountProfile | null) => void;
@@ -40,6 +41,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   open,
   user,
   profile,
+  isDeveloper = false,
   languageCode,
   onClose,
   onProfileUpdated,
@@ -75,6 +77,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   }, [cooldownSec]);
 
   const checkCooldown = (): boolean => {
+    if (isDeveloper) return true;
     const elapsed = Date.now() - lastActionAtRef.current;
     if (elapsed < AUTH_COOLDOWN_MS) {
       const rem = Math.max(1, Math.ceil((AUTH_COOLDOWN_MS - elapsed) / 1000));
@@ -430,12 +433,30 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-white">
-                    {profile?.displayName || user.displayName || 'CutPulse Creator'}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="truncate text-sm font-semibold text-white">
+                      {profile?.displayName || user.displayName || 'CutPulse Creator'}
+                    </p>
+                    {isDeveloper && (
+                      <span className="rounded border border-[#A3E635]/40 bg-[#A3E635]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-[#A3E635] whitespace-nowrap shrink-0">
+                        DEV / UNLIMITED
+                      </span>
+                    )}
+                  </div>
                   <p className="truncate text-xs text-[#94A3B8]">{user.email}</p>
                 </div>
               </div>
+
+              {isDeveloper && (
+                <div className="flex items-start gap-2.5 rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#E9D5FF]">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#A3E635]" />
+                  <span>
+                    <strong className="text-white">Developer / Admin Bypass Active:</strong> Zero
+                    clip/quota/file-size limits, Terms &amp; onboarding gates skipped, and default
+                    CutPulse export watermark disabled.
+                  </span>
+                </div>
+              )}
 
               {/* Edit Display Name */}
               <form onSubmit={handleSaveProfile} className="space-y-2.5">

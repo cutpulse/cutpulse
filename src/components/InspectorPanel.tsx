@@ -76,6 +76,7 @@ interface InspectorPanelProps {
   onCancelExport: () => void;
   onCaptureFrame: (format: 'png' | 'jpeg') => void;
   onDownloadSrt: () => void;
+  isDeveloper?: boolean;
 }
 
 const ASPECT_OPTIONS: AspectRatioKey[] = ['original', '9:16', '4:5', '1:1', '16:9'];
@@ -136,6 +137,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCancelExport,
   onCaptureFrame,
   onDownloadSrt,
+  isDeveloper = false,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('frame');
   const [appliedAllNotice, setAppliedAllNotice] = useState(false);
@@ -1541,7 +1543,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       Include &lsquo;Made with CutPulse&rsquo; watermark
                     </span>
                     <span className="block text-[11px] text-[#94A3B8]">
-                      Subtle local corner badge · 100% free to turn off anytime
+                      {isDeveloper
+                        ? 'Auto-disabled in Developer Mode · optional toggle for testing'
+                        : 'Subtle local corner badge · 100% free to turn off anytime'}
                     </span>
                   </div>
                   <button

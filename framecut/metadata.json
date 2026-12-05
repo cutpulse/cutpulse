@@ -1,6 +1,0 @@
-{
-  "name": "FrameCut",
-  "description": "AI video clipping studio that detects standout moments from any video and lets you reframe, caption, grade, capture stills, and export clips for blogs, YouTube, Instagram, and TikTok.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

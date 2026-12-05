@@ -45,6 +45,7 @@ interface StudioIntakeProps {
   onGenerateDemoVideo: () => void;
   demoProgress: number | null;
   errorMessage: string | null;
+  isDeveloper?: boolean;
 }
 
 const PLATFORMS: Array<{ id: PlatformTarget; label: string }> = [
@@ -85,6 +86,7 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
   onGenerateDemoVideo,
   demoProgress,
   errorMessage,
+  isDeveloper = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -217,7 +219,7 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                       <span>{t.clipCountLabel}</span>
                     </label>
                     <span className="font-mono text-xs font-semibold tabular-nums text-[#A3F01C]">
-                      {clipCount} / 20 max
+                      {isDeveloper ? `${clipCount} · Unlimited` : `${clipCount} / 20 max`}
                     </span>
                   </div>
 
@@ -242,14 +244,18 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                       id="intake-clip-count"
                       type="number"
                       min={1}
-                      max={20}
+                      max={isDeveloper ? 100 : 20}
                       value={clipCount}
                       onChange={(e) => {
                         const raw = Number(e.target.value) || 1;
-                        const v = Math.max(1, Math.min(20, raw));
+                        const v = isDeveloper ? Math.max(1, raw) : Math.max(1, Math.min(20, raw));
                         onClipCountChange(v);
                       }}
-                      aria-label="Custom number of clips (max 20 per batch)"
+                      aria-label={
+                        isDeveloper
+                          ? 'Custom number of clips (unlimited in Developer Mode)'
+                          : 'Custom number of clips (max 20 per batch)'
+                      }
                       className="w-16 rounded-lg border border-white/10 bg-[#131720] px-2.5 py-1.5 text-center font-mono text-xs tabular-nums text-white focus:border-[#A3F01C] focus:outline-none"
                     />
                   </div>
@@ -297,13 +303,18 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                       <input
                         type="number"
                         min={2}
-                        max={180}
+                        max={isDeveloper ? 3600 : 180}
                         value={minClipDuration}
                         onChange={(e) => {
-                          const nextMin = Math.max(2, Math.min(180, Number(e.target.value) || 2));
+                          const maxAllowedMin = isDeveloper ? 3600 : 180;
+                          const maxAllowedMax = isDeveloper ? 7200 : 300;
+                          const nextMin = Math.max(
+                            2,
+                            Math.min(maxAllowedMin, Number(e.target.value) || 2)
+                          );
                           onMinClipDurationChange(nextMin);
                           if (maxClipDuration <= nextMin) {
-                            onMaxClipDurationChange(Math.min(300, nextMin + 5));
+                            onMaxClipDurationChange(Math.min(maxAllowedMax, nextMin + 5));
                           }
                         }}
                         className="w-12 bg-transparent text-right font-mono text-xs tabular-nums text-white focus:outline-none"
@@ -314,12 +325,13 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                       <input
                         type="number"
                         min={3}
-                        max={300}
+                        max={isDeveloper ? 7200 : 300}
                         value={maxClipDuration}
                         onChange={(e) => {
+                          const maxAllowedMax = isDeveloper ? 7200 : 300;
                           const nextMax = Math.max(
                             minClipDuration + 1,
-                            Math.min(300, Number(e.target.value) || 15)
+                            Math.min(maxAllowedMax, Number(e.target.value) || 15)
                           );
                           onMaxClipDurationChange(nextMax);
                         }}
