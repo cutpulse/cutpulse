@@ -255,7 +255,7 @@ const ClipPreviewCard: React.FC<ClipPreviewCardProps> = ({
 
         {/* 4-Criteria Moment Score Breakdown */}
         {clip.scoreBreakdown && (
-          <div className="mt-3 grid grid-cols-4 gap-1.5 rounded-lg border border-white/[0.06] bg-[#0D1017] p-2">
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-white/[0.06] bg-[#0D1017] p-2.5 sm:grid-cols-4 sm:gap-1.5 sm:p-2">
             {[
               { label: 'Hook', value: clip.scoreBreakdown.hook, color: '#A3F01C' },
               { label: 'Emotion', value: clip.scoreBreakdown.emotionalPull, color: '#C084FC' },
@@ -360,9 +360,9 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
     : 0;
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] px-6 py-8 pb-28">
+    <div className="mx-auto w-full max-w-[1360px] px-3.5 py-5 pb-40 sm:px-6 sm:py-8 sm:pb-28">
       {/* Header Row */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
+      <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4 border-b border-white/[0.08] pb-5 sm:pb-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             Choose Your Clip ({clips.length})
@@ -488,13 +488,13 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
 
       {/* Sticky Selected Clip Choice & Quality Action Bar */}
       {selectedClip && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/12 bg-[#0F131C]/95 px-6 py-3 backdrop-blur">
-          <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
-            <div className="min-w-0 flex items-center gap-3">
-              <span className="font-mono text-xs font-bold tabular-nums text-[#A3F01C] shrink-0">
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/12 bg-[#0F131C]/95 px-3.5 py-2.5 sm:px-6 sm:py-3 backdrop-blur">
+          <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+            <div className="flex min-w-0 w-full items-center gap-2 sm:w-auto sm:gap-3">
+              <span className="font-mono text-[11px] sm:text-xs font-bold tabular-nums text-[#A3F01C] shrink-0">
                 SELECTED · CLIP {String(selectedRank).padStart(2, '0')}
               </span>
-              <span className="truncate text-sm font-semibold text-white max-w-[240px] sm:max-w-[340px]">
+              <span className="min-w-0 flex-1 truncate text-xs sm:text-sm font-semibold text-white sm:max-w-[340px]">
                 {selectedClip.title}
               </span>
               <span className="hidden font-mono text-xs text-[#94A3B8] tabular-nums md:inline">
@@ -503,7 +503,7 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end sm:gap-2.5">
               {/* Quality Selector */}
               <div className="inline-flex items-center rounded-lg border border-white/10 bg-[#0B0D12] p-0.5">
                 {(['480p', '720p', '1080p', '2k'] as ExportQualityKey[]).map((qKey) => (
@@ -511,7 +511,7 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
                     key={qKey}
                     type="button"
                     onClick={() => onChangeExportQuality(qKey)}
-                    className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    className={`rounded-md px-2 sm:px-2.5 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
                       exportQuality === qKey
                         ? 'bg-[#1E2534] text-[#A3F01C]'
                         : 'text-[#94A3B8] hover:text-white'
@@ -540,32 +540,35 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setPlayingClipId(null);
-                  onSelectAndEditClip(selectedClip.id);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:border-white/30 whitespace-nowrap shrink-0"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#A3F01C]" />
-                <span>Customize Selected</span>
-              </button>
+              <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayingClipId(null);
+                    onSelectAndEditClip(selectedClip.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3 py-2 text-xs font-semibold text-white transition-colors hover:border-white/30 whitespace-nowrap shrink-0"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#A3F01C]" />
+                  <span className="sm:hidden">Edit</span>
+                  <span className="hidden sm:inline">Customize Selected</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={exportProgress !== null}
-                onClick={() => {
-                  setPlayingClipId(null);
-                  onExportSpecificClip(selectedClip);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#A3F01C] px-4 py-2 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>
-                  Download {EXPORT_QUALITY_PRESETS[exportQuality].shortLabel} MP4
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={exportProgress !== null}
+                  onClick={() => {
+                    setPlayingClipId(null);
+                    onExportSpecificClip(selectedClip);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#A3F01C] px-3.5 sm:px-4 py-2 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>
+                    Download {EXPORT_QUALITY_PRESETS[exportQuality].shortLabel} MP4
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

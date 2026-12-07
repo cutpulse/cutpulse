@@ -189,7 +189,7 @@ export const PublishingKitView: React.FC<PublishingKitViewProps> = ({
     : '';
 
   return (
-    <div className="mx-auto w-full max-w-[1320px] px-6 py-8">
+    <div className="mx-auto w-full max-w-[1320px] px-4 py-5 sm:px-6 sm:py-8">
       {/* Header & Clip Switcher */}
       <div className="flex flex-col gap-5 border-b border-white/[0.08] pb-6 lg:flex-row lg:items-end lg:justify-between">
         <div>

@@ -106,22 +106,12 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] px-6 py-8 lg:py-12">
-      <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-stretch">
-        {/* Left Column: Intake & Full Clip Setup */}
-        <div className="flex flex-col justify-between lg:col-span-6">
-          <div>
-            <p className="text-xs font-medium tracking-wide text-[#94A3B8]">
-              {t.heroKicker}
-            </p>
-            <h1 className="mt-2.5 text-4xl font-bold tracking-tight text-white sm:text-5xl leading-[1.08]">
-              {t.heroTitle}
-            </h1>
-            <p className="mt-3.5 max-w-xl text-sm sm:text-base leading-relaxed text-[#94A3B8]">
-              {t.heroSubtitle}
-            </p>
-
-            {/* Video Dropzone */}
+    <div className="mx-auto w-full max-w-[1360px] px-4 py-4 sm:px-6 sm:py-8 lg:py-10">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-stretch lg:gap-10">
+        {/* Left Column: Upload & Link Loader First at Top + Clip Setup */}
+        <div className="flex min-w-0 flex-col justify-between lg:col-span-6">
+          <div className="min-w-0">
+            {/* Primary Top Video Upload Dropzone (immediately visible at top on Android & desktop) */}
             <div
               data-tour="upload-zone"
               onDragOver={(e) => {
@@ -143,7 +133,7 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                   fileInputRef.current?.click();
                 }
               }}
-              className={`mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-8 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3F01C] ${
+              className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-6 sm:px-6 sm:py-7 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3F01C] ${
                 isDragging
                   ? 'border-[#A3F01C] bg-[#A3F01C]/10'
                   : 'border-white/15 bg-[#131720] hover:border-[#A3F01C]/50 hover:bg-[#171C28]'
@@ -159,27 +149,27 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
               <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#A3F01C]/15 text-[#A3F01C]">
                 <Upload className="h-5 w-5" />
               </div>
-              <p className="mt-3 text-sm font-semibold text-white">{t.dropzoneTitle}</p>
+              <p className="mt-2.5 text-sm font-semibold text-white">{t.dropzoneTitle}</p>
               <p className="mt-1 text-xs text-[#94A3B8]">{t.dropzoneHint}</p>
             </div>
 
-            {/* Paste Direct Video Link Bar */}
-            <form onSubmit={handleUrlSubmit} className="mt-3 flex items-center gap-2">
-              <div className="relative flex-1">
+            {/* Paste Direct Video Link Bar (right at the top below upload) */}
+            <form onSubmit={handleUrlSubmit} className="mt-3 flex w-full min-w-0 items-center gap-2">
+              <div className="relative min-w-0 flex-1">
                 <Link2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8B5CF6]" />
                 <input
                   type="url"
                   value={videoUrlInput}
                   onChange={(e) => setVideoUrlInput(e.target.value)}
-                  placeholder="Or paste a direct HTTPS video link (.mp4, .webm, .mov)"
+                  placeholder="Paste HTTPS video link (.mp4, .webm, .mov)"
                   aria-label="Paste a direct video link"
-                  className="w-full rounded-lg border border-white/10 bg-[#131720] py-2 pl-9 pr-3 text-xs text-white placeholder-[#64748B] transition-colors focus:border-[#A3F01C] focus:outline-none"
+                  className="w-full min-w-0 rounded-lg border border-white/10 bg-[#131720] py-2 pl-9 pr-3 text-xs text-white placeholder-[#64748B] transition-colors focus:border-[#A3F01C] focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
                 disabled={!videoUrlInput.trim() || isLoadingUrl}
-                className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3.5 text-xs font-semibold text-white transition-colors hover:border-[#A3F01C]/60 hover:text-[#A3F01C] disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:border-[#A3F01C]/60 hover:text-[#A3F01C] disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isLoadingUrl ? (
                   <>
@@ -200,6 +190,19 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                 {errorMessage}
               </div>
             )}
+
+            {/* Compact Studio Headline Below Upload Controls */}
+            <div className="mt-5">
+              <p className="text-xs font-medium tracking-wide text-[#94A3B8]">
+                {t.heroKicker}
+              </p>
+              <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-white sm:text-4xl leading-[1.12]">
+                {t.heroTitle}
+              </h1>
+              <p className="mt-2 max-w-xl text-xs sm:text-sm leading-relaxed text-[#94A3B8]">
+                {t.heroSubtitle}
+              </p>
+            </div>
 
             {/* Custom Clip Setup: Count, Exact Length & Language */}
             <div
@@ -223,7 +226,7 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
                     </span>
                   </div>
 
-                  <div className="mt-2 flex items-center gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
                     <div className="inline-flex rounded-lg border border-white/10 bg-[#131720] p-0.5">
                       {[2, 4, 6, 8, 10].map((n) => (
                         <button
@@ -538,8 +541,8 @@ export const StudioIntake: React.FC<StudioIntakeProps> = ({
         </div>
 
         {/* Right Column: Editorial Studio Visual Preview with CutPulse Emblem */}
-        <div className="flex flex-col lg:col-span-6">
-          <div className="relative flex-1 overflow-hidden rounded-xl border border-white/[0.08] bg-[#131720] min-h-[420px]">
+        <div className="flex min-w-0 flex-col lg:col-span-6">
+          <div className="relative flex-1 overflow-hidden rounded-xl border border-white/[0.08] bg-[#131720] min-h-[300px] sm:min-h-[420px]">
             {!imgFailed ? (
               <img
                 src={STUDIO_PREVIEW_IMG}

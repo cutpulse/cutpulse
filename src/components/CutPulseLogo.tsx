@@ -73,12 +73,12 @@ export const CutPulseLogo: React.FC<CutPulseLogoProps> = ({
   }
 
   return (
-    <span className={`inline-flex items-center gap-2.5 select-none whitespace-nowrap shrink-0 ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 sm:gap-2.5 select-none whitespace-nowrap shrink-0 ${className}`}>
       <svg
         viewBox="0 0 260 116"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="h-7 w-auto shrink-0"
+        className="h-6 sm:h-7 w-auto shrink-0"
         aria-hidden="true"
       >
         <defs>
@@ -116,7 +116,7 @@ export const CutPulseLogo: React.FC<CutPulseLogoProps> = ({
         />
         <circle cx="246" cy="58" r="4" fill="#C46BFF" />
       </svg>
-      <span className="font-display text-base font-bold tracking-tight">
+      <span className="font-display text-sm sm:text-base font-bold tracking-tight">
         <span className="text-[#A3F01C]">Cut</span>
         <span className="text-[#B44CFF]">Pulse</span>
       </span>

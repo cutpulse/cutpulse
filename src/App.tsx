@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Download,
   Upload,
   Play,
@@ -170,25 +171,159 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const onboardingCheckedRef = useRef(false);
   const prevDeveloperRef = useRef(false);
+  const viewRef = useRef<WorkspaceView>('studio');
+  const viewHistoryRef = useRef<WorkspaceView[]>(['studio']);
+  const modalsStateRef = useRef({ account: false, feedback: false, onboarding: false });
+  const hasVideoRef = useRef(false);
+  const lastBackExitAttemptRef = useRef(0);
+  const showToastRef = useRef<(msg: string) => void>(() => {});
 
   const t = getTranslations(languageCode);
   const langMeta = getLanguageMeta(languageCode);
   const aiLanguage = getAiLanguageName(languageCode, customLanguage);
   const activeClip = clips.find((c) => c.id === activeClipId) ?? clips[0] ?? null;
 
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
+  useEffect(() => {
+    modalsStateRef.current = {
+      account: accountModalOpen,
+      feedback: feedbackModalOpen,
+      onboarding: onboardingOpen,
+    };
+  }, [accountModalOpen, feedbackModalOpen, onboardingOpen]);
+
+  useEffect(() => {
+    hasVideoRef.current = Boolean(videoSource);
+  }, [videoSource]);
+
   const navigatePath = useCallback((nextPath: string) => {
     const normalized = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
     if (window.location.pathname !== normalized) {
-      window.history.pushState({}, '', normalized);
+      window.history.pushState(
+        { cutpulseNav: true, view: viewRef.current, pathname: normalized },
+        '',
+        normalized
+      );
     }
     setPathname(normalized);
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
+  const navigateView = useCallback((nextView: WorkspaceView) => {
+    const onLegal = Boolean(getLegalRoute(window.location.pathname));
+    if (!onLegal && viewRef.current === nextView) return;
+    viewHistoryRef.current = [...viewHistoryRef.current.slice(-24), nextView];
+    window.history.pushState({ cutpulseNav: true, view: nextView }, '', '/');
+    if (onLegal) {
+      setPathname('/');
+    }
+    setView(nextView);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const openModalWithHistory = useCallback((modal: 'account' | 'feedback' | 'onboarding') => {
+    window.history.pushState({ cutpulseNav: true, view: viewRef.current, modal }, '', '/');
+    if (modal === 'account') setAccountModalOpen(true);
+    else if (modal === 'feedback') setFeedbackModalOpen(true);
+    else setOnboardingOpen(true);
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    if (modalsStateRef.current.onboarding) {
+      setOnboardingOpen(false);
+      return;
+    }
+    if (modalsStateRef.current.feedback) {
+      setFeedbackModalOpen(false);
+      return;
+    }
+    if (modalsStateRef.current.account) {
+      setAccountModalOpen(false);
+      return;
+    }
+    if (viewHistoryRef.current.length > 1) {
+      window.history.back();
+      return;
+    }
+    if (viewRef.current !== 'studio') {
+      navigateView('studio');
+    }
+  }, [navigateView]);
+
+  // Native-style Android Back button & browser history handler so pressing Back goes to the previous page instead of restarting/exiting the app
   useEffect(() => {
-    const onPopState = () => {
-      setPathname(window.location.pathname || '/');
+    const initialPath = window.location.pathname || '/';
+    if (!getLegalRoute(initialPath)) {
+      window.history.replaceState(
+        { cutpulseNav: true, view: 'studio', isRootGuard: true },
+        '',
+        initialPath
+      );
+      window.history.pushState({ cutpulseNav: true, view: 'studio' }, '', initialPath);
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      const nextPath = window.location.pathname || '/';
+      setPathname(nextPath);
+      if (getLegalRoute(nextPath)) {
+        return;
+      }
+
+      // Close open modals first before navigating views
+      if (modalsStateRef.current.onboarding) {
+        setOnboardingOpen(false);
+        return;
+      }
+      if (modalsStateRef.current.feedback) {
+        setFeedbackModalOpen(false);
+        return;
+      }
+      if (modalsStateRef.current.account) {
+        setAccountModalOpen(false);
+        return;
+      }
+
+      const state = event.state as {
+        cutpulseNav?: boolean;
+        view?: WorkspaceView;
+        isRootGuard?: boolean;
+      } | null;
+
+      if (state?.cutpulseNav && state.view && !state.isRootGuard) {
+        const stack = viewHistoryRef.current;
+        if (stack.length > 1) {
+          viewHistoryRef.current = stack.slice(0, -1);
+        }
+        setView(state.view);
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+
+      // If popping to root guard while still on a secondary tab, step cleanly back to Studio
+      if (viewRef.current !== 'studio') {
+        viewHistoryRef.current = ['studio'];
+        setView('studio');
+        window.history.pushState({ cutpulseNav: true, view: 'studio' }, '', '/');
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+
+      // Already on Studio root: require a second Back press within 2.5s to exit so accidental Back taps never restart/lose work
+      const now = Date.now();
+      if (now - lastBackExitAttemptRef.current > 2500) {
+        lastBackExitAttemptRef.current = now;
+        window.history.pushState({ cutpulseNav: true, view: 'studio' }, '', '/');
+        showToastRef.current(
+          hasVideoRef.current
+            ? 'Press Back again to exit CutPulse'
+            : 'Press Back again to exit'
+        );
+      }
     };
+
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -277,6 +412,10 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2800);
   }, []);
 
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
   // Auto-trigger lightweight 4-step onboarding tour once AFTER regular user signs in & accepts Terms (skipped for Developer/Admin)
   useEffect(() => {
     if (!hasStudioAccess || isDeveloper) return;
@@ -301,10 +440,10 @@ export default function App() {
     if (getLegalRoute(pathname)) {
       navigatePath('/');
     }
-    setView('studio');
+    navigateView('studio');
     setOnboardingStep(0);
-    setOnboardingOpen(true);
-  }, [navigatePath, pathname]);
+    openModalWithHistory('onboarding');
+  }, [navigatePath, navigateView, openModalWithHistory, pathname]);
 
   const handleShareApp = useCallback(async () => {
     const result = await shareCutPulseApp();
@@ -454,7 +593,7 @@ export default function App() {
             videoRef.current.currentTime = mappedClips[0].startTime;
             setCurrentTime(mappedClips[0].startTime);
           }
-          setView('clips');
+          navigateView('clips');
         }
         showToast(`Auto-edited ${mappedClips.length} scored highlight clips locally in your browser`);
 
@@ -510,6 +649,7 @@ export default function App() {
       isDeveloper,
       maxClipDuration,
       minClipDuration,
+      navigateView,
       selectedPlatforms,
       showToast,
     ]
@@ -1548,7 +1688,7 @@ export default function App() {
   const activeDims = getAspectDimensions(activeClip?.style.aspectRatio ?? 'original', effW, effH);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#0B0D12] text-[#F1F5F9]">
+    <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-clip bg-[#0B0D12] text-[#F1F5F9]">
       {/* Hidden persistent video & music elements */}
       {videoSource && (
         <video
@@ -1581,11 +1721,11 @@ export default function App() {
       />
 
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#0B0D12]/95 px-4 sm:px-6 backdrop-blur">
+      <header className="sticky top-0 z-30 flex h-14 w-full min-w-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0B0D12]/95 px-3 sm:gap-4 sm:px-6 backdrop-blur">
         {/* Zone 1: Logo */}
         <button
           type="button"
-          onClick={() => setView('studio')}
+          onClick={() => navigateView('studio')}
           className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3F01C] shrink-0"
           aria-label="CutPulse home"
         >
@@ -1596,7 +1736,7 @@ export default function App() {
         <nav aria-label="Workspace navigation" className="hidden items-center gap-6 md:flex">
           <button
             type="button"
-            onClick={() => setView('studio')}
+            onClick={() => navigateView('studio')}
             className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
               view === 'studio' ? 'text-white' : 'text-[#94A3B8] hover:text-white'
             }`}
@@ -1606,7 +1746,7 @@ export default function App() {
           {videoSource && (
             <button
               type="button"
-              onClick={() => setView('clips')}
+              onClick={() => navigateView('clips')}
               className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                 view === 'clips' ? 'text-white' : 'text-[#94A3B8] hover:text-white'
               }`}
@@ -1616,7 +1756,7 @@ export default function App() {
           )}
           <button
             type="button"
-            onClick={() => setView('publishing')}
+            onClick={() => navigateView('publishing')}
             className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
               view === 'publishing' ? 'text-white' : 'text-[#94A3B8] hover:text-white'
             }`}
@@ -1626,7 +1766,7 @@ export default function App() {
           <button
             type="button"
             data-tour="nav-stills"
-            onClick={() => setView('stills')}
+            onClick={() => navigateView('stills')}
             className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
               view === 'stills' ? 'text-white' : 'text-[#94A3B8] hover:text-white'
             }`}
@@ -1646,7 +1786,7 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Quick Export Resolution + Primary Action + Share + Guide + Account */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {videoSource && activeClip ? (
             <>
               <select
@@ -1667,10 +1807,13 @@ export default function App() {
                 data-tour="export-action"
                 disabled={exportProgress !== null}
                 onClick={() => handleExportClip(exportQuality, exportFps, activeClip, exportFormat)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#A3F01C] px-3.5 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#A3F01C] px-2.5 sm:px-3.5 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>
+                <span className="sm:hidden">
+                  {exportProgress !== null ? `${exportProgress}%` : 'Export'}
+                </span>
+                <span className="hidden sm:inline">
                   {exportProgress !== null
                     ? `${t.exportingLabel} ${exportProgress}%`
                     : `${t.ctaExportClip} (${EXPORT_QUALITY_PRESETS[exportQuality].shortLabel})`}
@@ -1682,10 +1825,11 @@ export default function App() {
               type="button"
               data-tour="header-upload"
               onClick={() => headerFileInputRef.current?.click()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#A3F01C] px-3.5 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] whitespace-nowrap shrink-0"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#A3F01C] px-2.5 sm:px-3.5 text-xs font-semibold text-[#0B0D12] transition-colors hover:bg-[#B8FF2C] whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
-              <span>{t.ctaUploadVideo}</span>
+              <span className="sm:hidden">Upload</span>
+              <span className="hidden sm:inline">{t.ctaUploadVideo}</span>
             </button>
           )}
 
@@ -1698,7 +1842,7 @@ export default function App() {
             onClick={handleShareApp}
             title="Share CutPulse"
             aria-label="Share App"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] px-2.5 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#8B5CF6]/50 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex h-8 w-8 lg:w-auto items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] lg:px-2.5 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#8B5CF6]/50 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Share2 className="h-3.5 w-3.5 text-[#8B5CF6]" />
             <span className="hidden lg:inline">Share App</span>
@@ -1728,8 +1872,9 @@ export default function App() {
           {/* Create Account / Signed-In Profile Button */}
           <button
             type="button"
-            onClick={() => setAccountModalOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] px-3 text-xs font-medium text-white transition-colors hover:border-white/25 whitespace-nowrap shrink-0"
+            onClick={() => openModalWithHistory('account')}
+            aria-label={authUser ? 'Open account profile' : 'Create account'}
+            className="inline-flex h-8 w-8 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-[#141822] sm:px-3 text-xs font-medium text-white transition-colors hover:border-white/25 whitespace-nowrap shrink-0"
           >
             {authUser && (accountProfile?.photoURL || authUser.photoURL) ? (
               <img
@@ -1741,7 +1886,7 @@ export default function App() {
             ) : (
               <UserIcon className="h-3.5 w-3.5 text-[#A3F01C]" />
             )}
-            <span className="max-w-[100px] truncate">
+            <span className="hidden max-w-[100px] truncate sm:inline">
               {authUser
                 ? accountProfile?.displayName || authUser.displayName || 'Profile'
                 : 'Create Account'}
@@ -1750,11 +1895,22 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile View Switcher */}
-      <div className="flex items-center justify-around border-b border-white/[0.08] bg-[#10131B] px-4 py-2 md:hidden">
+      {/* Mobile View Switcher with In-App Back Button */}
+      <div className="flex w-full items-center justify-around gap-2 overflow-x-auto border-b border-white/[0.08] bg-[#10131B] px-3 py-2 md:hidden">
+        {view !== 'studio' && (
+          <button
+            type="button"
+            onClick={handleGoBack}
+            aria-label="Go back to previous page"
+            className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#171C28] px-2 py-1 text-xs font-medium text-[#A3F01C] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back</span>
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => setView('studio')}
+          onClick={() => navigateView('studio')}
           className={`text-xs font-medium whitespace-nowrap ${
             view === 'studio' ? 'text-white' : 'text-[#94A3B8]'
           }`}
@@ -1764,7 +1920,7 @@ export default function App() {
         {videoSource && (
           <button
             type="button"
-            onClick={() => setView('clips')}
+            onClick={() => navigateView('clips')}
             className={`text-xs font-medium whitespace-nowrap ${
               view === 'clips' ? 'text-white' : 'text-[#94A3B8]'
             }`}
@@ -1774,7 +1930,7 @@ export default function App() {
         )}
         <button
           type="button"
-          onClick={() => setView('publishing')}
+          onClick={() => navigateView('publishing')}
           className={`text-xs font-medium whitespace-nowrap ${
             view === 'publishing' ? 'text-white' : 'text-[#94A3B8]'
           }`}
@@ -1784,7 +1940,7 @@ export default function App() {
         <button
           type="button"
           data-tour="nav-stills"
-          onClick={() => setView('stills')}
+          onClick={() => navigateView('stills')}
           className={`text-xs font-medium whitespace-nowrap ${
             view === 'stills' ? 'text-white' : 'text-[#94A3B8]'
           }`}
@@ -1815,7 +1971,7 @@ export default function App() {
             }}
             onSelectAndEditClip={(clipId) => {
               handleSelectClip(clipId);
-              setView('studio');
+              navigateView('studio');
             }}
             onExportSpecificClip={(clip) =>
               handleExportClip(exportQuality, exportFps, clip, 'mp4')
@@ -1823,12 +1979,12 @@ export default function App() {
             onDeleteClip={handleDeleteClip}
             onAddCustomClip={() => {
               handleAddCustomClip();
-              setView('studio');
+              navigateView('studio');
             }}
             onReanalyze={() => {
               if (videoSource) runAiAnalysis(videoSource);
             }}
-            onOpenStudio={() => setView('studio')}
+            onOpenStudio={() => navigateView('studio')}
           />
         ) : view === 'publishing' ? (
           <PublishingKitView
@@ -1849,8 +2005,8 @@ export default function App() {
               }));
               showToast('Applied hook banner to clip');
             }}
-            onRequireSignIn={() => setAccountModalOpen(true)}
-            onGoToStudio={() => setView('studio')}
+            onRequireSignIn={() => openModalWithHistory('account')}
+            onGoToStudio={() => navigateView('studio')}
           />
         ) : view === 'stills' ? (
           <CapturedStillsView
@@ -1863,7 +2019,7 @@ export default function App() {
               setStills([]);
               showToast('Cleared all captured stills from browser memory');
             }}
-            onGoToStudio={() => setView('studio')}
+            onGoToStudio={() => navigateView('studio')}
           />
         ) : !videoSource ? (
           <div className="flex flex-1 flex-col justify-between">
@@ -1909,7 +2065,7 @@ export default function App() {
                 <span aria-hidden="true">·</span>
                 <button
                   type="button"
-                  onClick={() => setFeedbackModalOpen(true)}
+                  onClick={() => openModalWithHistory('feedback')}
                   className="inline-flex items-center gap-1 hover:text-white hover:underline cursor-pointer"
                 >
                   <MessageSquare className="h-3 w-3" />
@@ -1965,7 +2121,7 @@ export default function App() {
               onDeleteClip={handleDeleteClip}
               onAddCustomClip={handleAddCustomClip}
               onReanalyze={() => runAiAnalysis(videoSource)}
-              onOpenAllClips={() => setView('clips')}
+              onOpenAllClips={() => navigateView('clips')}
               isDeveloper={isDeveloper}
             />
 
@@ -2226,7 +2382,7 @@ export default function App() {
           }
         }}
         onNavigateLegal={(path) => navigatePath(path)}
-        onOpenFeedback={() => setFeedbackModalOpen(true)}
+        onOpenFeedback={() => openModalWithHistory('feedback')}
         onReplayGuide={handleReplayGuide}
         onToast={showToast}
       />

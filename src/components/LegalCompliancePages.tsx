@@ -25,6 +25,8 @@ interface LegalCompliancePagesProps {
 }
 
 const LAST_UPDATED = 'December 4, 2026';
+const SUPPORT_EMAIL =
+  (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || 'cutpulseapp@gmail.com';
 
 export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
   route,
@@ -250,6 +252,21 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
                 .
               </p>
             </section>
+
+            <section className="space-y-3">
+              <h2 className="text-lg font-semibold text-white">5. Contact &amp; Privacy Support</h2>
+              <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                For privacy questions, support, or data deletion inquiries, contact the CutPulse
+                developer team at{' '}
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}`}
+                  className="font-medium text-[#A3F01C] underline hover:text-[#B8FF2C]"
+                >
+                  {SUPPORT_EMAIL}
+                </a>
+                .
+              </p>
+            </section>
           </article>
         )}
 
@@ -329,6 +346,20 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
                 CutPulse is provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis.
                 We strive for fast, reliable video editing and exporting, and may update features
                 periodically to improve quality and security.
+              </p>
+            </section>
+
+            <section className="space-y-3">
+              <h2 className="text-lg font-semibold text-white">6. Support &amp; Contact</h2>
+              <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                Questions about these Terms or your CutPulse account? Email us at{' '}
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}`}
+                  className="font-medium text-[#A3F01C] underline hover:text-[#B8FF2C]"
+                >
+                  {SUPPORT_EMAIL}
+                </a>
+                .
               </p>
             </section>
           </article>
@@ -483,7 +514,14 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
                   If you no longer have access to your sign-in method, submit the account email
-                  below to log a deletion request for CutPulse.
+                  below or email{' '}
+                  <a
+                    href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('CutPulse Account Deletion Request')}`}
+                    className="font-medium text-[#A3F01C] underline hover:text-[#B8FF2C]"
+                  >
+                    {SUPPORT_EMAIL}
+                  </a>{' '}
+                  to request manual deletion.
                 </p>
               </div>
 
@@ -492,8 +530,15 @@ export const LegalCompliancePages: React.FC<LegalCompliancePagesProps> = ({
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#A3F01C]" />
                   <span>
                     Your CutPulse account deletion request for{' '}
-                    <strong className="text-white">{requestEmail}</strong> has been recorded. For
-                    immediate automated deletion, you can also use Option 2 above at any time.
+                    <strong className="text-white">{requestEmail}</strong> has been prepared. You
+                    can also email{' '}
+                    <a
+                      href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`CutPulse Account Deletion: ${requestEmail}`)}&body=${encodeURIComponent(requestNotes || `Please delete the CutPulse account associated with ${requestEmail}.`)}`}
+                      className="font-medium text-[#A3F01C] underline hover:text-[#B8FF2C]"
+                    >
+                      {SUPPORT_EMAIL}
+                    </a>{' '}
+                    directly or use Option 2 above for immediate automated deletion.
                   </span>
                 </div>
               ) : (

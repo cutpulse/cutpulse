@@ -11,7 +11,8 @@ interface FeedbackModalProps {
 }
 
 const CATEGORIES: FeedbackCategory[] = ['Feature Request', 'Bug Report', 'General Feedback'];
-const FEEDBACK_EMAIL = 'sainathbhange5@gmail.com';
+const FEEDBACK_EMAIL =
+  (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || 'cutpulseapp@gmail.com';
 
 export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
