@@ -60,7 +60,11 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { PublishingKitView } from './components/PublishingKitView';
 import { CapturedStillsView } from './components/CapturedStillsView';
 import { ClipsGalleryView } from './components/ClipsGalleryView';
-import { ExportManagerModal, type ActiveExportJob } from './components/ExportManagerModal';
+import {
+  ExportManagerModal,
+  type ActiveExportJob,
+  type BatchExportClipItem,
+} from './components/ExportManagerModal';
 import { AccountModal } from './components/AccountModal';
 import { AuthGate } from './components/AuthGate';
 import { LegalCompliancePages, type LegalRoute } from './components/LegalCompliancePages';
@@ -165,8 +169,10 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const monitorSectionRef = useRef<HTMLElement | null>(null);
   const headerFileInputRef = useRef<HTMLInputElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const lastBatchClipsRef = useRef<VideoClip[]>([]);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const onboardingCheckedRef = useRef(false);
@@ -295,6 +301,11 @@ export default function App() {
           if (prev?.downloadUrl?.startsWith('blob:')) {
             URL.revokeObjectURL(prev.downloadUrl);
           }
+          prev?.batchItems?.forEach((item) => {
+            if (item.downloadUrl?.startsWith('blob:') && item.downloadUrl !== prev.downloadUrl) {
+              URL.revokeObjectURL(item.downloadUrl);
+            }
+          });
           return null;
         });
       }
@@ -440,6 +451,11 @@ export default function App() {
           if (prev?.downloadUrl?.startsWith('blob:')) {
             URL.revokeObjectURL(prev.downloadUrl);
           }
+          prev?.batchItems?.forEach((item) => {
+            if (item.downloadUrl?.startsWith('blob:') && item.downloadUrl !== prev.downloadUrl) {
+              URL.revokeObjectURL(item.downloadUrl);
+            }
+          });
           return null;
         });
         return;
@@ -1270,10 +1286,23 @@ export default function App() {
       const video = videoRef.current;
       if (!video || !videoSource) return;
       const clamped = Math.max(0, Math.min(videoSource.duration, time));
-      video.currentTime = clamped;
+      try {
+        video.currentTime = clamped;
+      } catch {
+        // ignore seek before metadata
+      }
       setCurrentTime(clamped);
+      // Force immediate redraw once the browser decodes the seeked frame (critical on Android Brave/Chrome)
+      const onSeekedOnce = () => {
+        video.removeEventListener('seeked', onSeekedOnce);
+        requestAnimationFrame(() => renderCurrentCanvasFrame());
+      };
+      video.addEventListener('seeked', onSeekedOnce, { once: true });
+      if (video.readyState >= 2) {
+        requestAnimationFrame(() => renderCurrentCanvasFrame());
+      }
     },
-    [videoSource]
+    [renderCurrentCanvasFrame, videoSource]
   );
 
   const handleStepFrame = useCallback(
@@ -1297,26 +1326,60 @@ export default function App() {
     if (video.paused) {
       if (
         activeClip &&
-        (video.currentTime < activeClip.startTime || video.currentTime >= activeClip.endTime - 0.05)
+        (video.currentTime < activeClip.startTime - 0.05 ||
+          video.currentTime >= activeClip.endTime - 0.05)
       ) {
         video.currentTime = activeClip.startTime;
       }
-      video
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
+      const startPlay = () =>
+        video
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            requestAnimationFrame(() => renderCurrentCanvasFrame());
+          })
+          .catch(() => {
+            // Mobile browsers occasionally reject unmuted play(); retry muted so playback always works smoothly
+            video.muted = true;
+            setIsMuted(true);
+            video
+              .play()
+              .then(() => {
+                setIsPlaying(true);
+                requestAnimationFrame(() => renderCurrentCanvasFrame());
+                showToast('Playing muted — tap speaker to unmute');
+              })
+              .catch(() => {
+                setIsPlaying(false);
+                showToast('Tap Play again to start video playback');
+              });
+          });
+      startPlay();
     } else {
       video.pause();
       musicAudioRef.current?.pause();
       setIsPlaying(false);
     }
-  }, [activeClip]);
+  }, [activeClip, renderCurrentCanvasFrame, showToast]);
 
   const handleSelectClip = useCallback(
     (clipId: string) => {
       setActiveClipId(clipId);
       const found = clips.find((c) => c.id === clipId);
-      if (found) seekTo(found.startTime);
+      if (found) {
+        const video = videoRef.current;
+        if (video && !video.paused) {
+          video.pause();
+          musicAudioRef.current?.pause();
+          setIsPlaying(false);
+        }
+        seekTo(found.startTime);
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 1024 && viewRef.current === 'studio') {
+        requestAnimationFrame(() => {
+          monitorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
     },
     [clips, seekTo]
   );
@@ -1690,6 +1753,11 @@ export default function App() {
         if (prev?.downloadUrl?.startsWith('blob:')) {
           URL.revokeObjectURL(prev.downloadUrl);
         }
+        prev?.batchItems?.forEach((item) => {
+          if (item.downloadUrl?.startsWith('blob:') && item.downloadUrl !== prev.downloadUrl) {
+            URL.revokeObjectURL(item.downloadUrl);
+          }
+        });
         return {
           clipId: targetClip.id,
           clipTitle: targetClip.title,
@@ -1806,6 +1874,249 @@ export default function App() {
       videoSource,
     ]
   );
+
+  const handleBatchExportClips = useCallback(
+    async (
+      clipsToExport: VideoClip[],
+      qualityOverride?: ExportQualityKey,
+      fpsOverride?: ExportFps
+    ) => {
+      if (!videoSource || clipsToExport.length === 0) return;
+      if (clipsToExport.length === 1) {
+        await handleExportClip(
+          qualityOverride ?? exportQuality,
+          fpsOverride ?? exportFps,
+          clipsToExport[0],
+          'mp4'
+        );
+        return;
+      }
+
+      if (exportAbortRef.current) {
+        showToast('An export is already in progress — cancel it first or wait for it to finish.');
+        return;
+      }
+
+      const quality = qualityOverride ?? exportQuality;
+      const fps = fpsOverride ?? exportFps;
+      lastBatchClipsRef.current = clipsToExport;
+
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+        musicAudioRef.current?.pause();
+        setIsPlaying(false);
+      }
+
+      const initialItems: BatchExportClipItem[] = clipsToExport.map((c) => ({
+        clipId: c.id,
+        clipTitle: c.title,
+        status: 'queued',
+        progress: 0,
+      }));
+
+      openModalWithHistory('export');
+      setExportJob((prev) => {
+        if (prev?.downloadUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.downloadUrl);
+        }
+        prev?.batchItems?.forEach((item) => {
+          if (item.downloadUrl?.startsWith('blob:') && item.downloadUrl !== prev.downloadUrl) {
+            URL.revokeObjectURL(item.downloadUrl);
+          }
+        });
+        return {
+          clipId: clipsToExport[0].id,
+          clipTitle: `Batch Export (${clipsToExport.length} clips)`,
+          aspectRatio: clipsToExport[0].style.aspectRatio,
+          quality,
+          fps,
+          format: 'mp4',
+          stage: 'rendering',
+          progress: 1,
+          batchItems: initialItems,
+          batchCurrentIndex: 0,
+        };
+      });
+
+      setExportError(null);
+      setExportProgress(1);
+      const controller = new AbortController();
+      exportAbortRef.current = controller;
+
+      const total = clipsToExport.length;
+      let readyCount = 0;
+      let firstReadyUrl: string | undefined;
+      let firstReadyName: string | undefined;
+
+      try {
+        for (let i = 0; i < total; i++) {
+          if (controller.signal.aborted) {
+            throw new Error('Export cancelled.');
+          }
+          const clip = clipsToExport[i];
+          setExportingClipId(clip.id);
+          setExportJob((prev) => {
+            if (!prev?.batchItems) return prev;
+            const nextItems = prev.batchItems.map((it, idx) =>
+              idx === i ? { ...it, status: 'rendering' as const, progress: 2 } : it
+            );
+            return {
+              ...prev,
+              clipId: clip.id,
+              aspectRatio: clip.style.aspectRatio,
+              stage: 'rendering',
+              batchCurrentIndex: i,
+              batchItems: nextItems,
+            };
+          });
+
+          try {
+            const result = await exportClipAsVideo({
+              videoUrl: videoSource.url,
+              musicTrack,
+              clip,
+              quality,
+              fps,
+              includeCutPulseWatermark,
+              onProgress: (pct) => {
+                const overall = Math.max(1, Math.min(99, Math.round(((i + pct / 100) / total) * 100)));
+                setExportProgress(overall);
+                setExportJob((prev) => {
+                  if (!prev?.batchItems) return prev;
+                  const nextItems = prev.batchItems.map((it, idx) =>
+                    idx === i ? { ...it, progress: pct } : it
+                  );
+                  return {
+                    ...prev,
+                    progress: overall,
+                    batchItems: nextItems,
+                  };
+                });
+              },
+              onStage: (stage) => {
+                setExportJob((prev) => (prev ? { ...prev, stage } : prev));
+              },
+              signal: controller.signal,
+            });
+
+            const dlUrl = URL.createObjectURL(result.blob);
+            readyCount += 1;
+            if (!firstReadyUrl) {
+              firstReadyUrl = dlUrl;
+              firstReadyName = result.fileName;
+            }
+
+            setExportJob((prev) => {
+              if (!prev?.batchItems) return prev;
+              const nextItems = prev.batchItems.map((it, idx) =>
+                idx === i
+                  ? {
+                      ...it,
+                      status: 'ready' as const,
+                      progress: 100,
+                      downloadUrl: dlUrl,
+                      fileName: result.fileName,
+                      sizeBytes: result.sizeBytes,
+                      width: result.width,
+                      height: result.height,
+                    }
+                  : it
+              );
+              return {
+                ...prev,
+                batchItems: nextItems,
+              };
+            });
+
+            // Trigger each completed clip download cleanly with breathing room for mobile browsers
+            triggerFileDownload(dlUrl, result.fileName);
+            if (i < total - 1 && !controller.signal.aborted) {
+              await new Promise((resolve) => window.setTimeout(resolve, 420));
+            }
+          } catch (clipErr) {
+            if (
+              controller.signal.aborted ||
+              (clipErr instanceof Error && clipErr.message === 'Export cancelled.')
+            ) {
+              throw new Error('Export cancelled.');
+            }
+            const errMsg =
+              clipErr instanceof Error ? clipErr.message : 'Failed to render this clip.';
+            setExportJob((prev) => {
+              if (!prev?.batchItems) return prev;
+              const nextItems = prev.batchItems.map((it, idx) =>
+                idx === i
+                  ? { ...it, status: 'error' as const, errorMessage: errMsg }
+                  : it
+              );
+              return { ...prev, batchItems: nextItems };
+            });
+          }
+        }
+
+        if (readyCount > 0) {
+          setExportJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  stage: 'ready',
+                  progress: 100,
+                  downloadUrl: firstReadyUrl,
+                  fileName: firstReadyName,
+                }
+              : null
+          );
+          showToast(
+            `Exported ${readyCount} of ${total} clips (${EXPORT_QUALITY_PRESETS[quality].shortLabel} · ${fps}fps)`
+          );
+        } else {
+          const msg = 'Could not export the selected clips. Try 720p or 30fps on mobile devices.';
+          setExportError(msg);
+          setExportJob((prev) => (prev ? { ...prev, stage: 'error', errorMessage: msg } : null));
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message === 'Export cancelled.') {
+          closeModalCleanly('export');
+          showToast('Batch export cancelled');
+        } else {
+          const msg = err instanceof Error ? err.message : 'Batch export failed.';
+          setExportError(msg);
+          setExportJob((prev) => (prev ? { ...prev, stage: 'error', errorMessage: msg } : null));
+        }
+      } finally {
+        exportAbortRef.current = null;
+        setExportingClipId(null);
+        setExportProgress(null);
+      }
+    },
+    [
+      closeModalCleanly,
+      exportFps,
+      exportQuality,
+      handleExportClip,
+      includeCutPulseWatermark,
+      musicTrack,
+      openModalWithHistory,
+      showToast,
+      triggerFileDownload,
+      videoSource,
+    ]
+  );
+
+  const handleDownloadAllBatch = useCallback(() => {
+    const items = exportJobRef.current?.batchItems?.filter(
+      (it) => it.status === 'ready' && it.downloadUrl && it.fileName
+    );
+    if (!items || items.length === 0) return;
+    items.forEach((item, idx) => {
+      window.setTimeout(() => {
+        if (item.downloadUrl && item.fileName) {
+          triggerFileDownload(item.downloadUrl, item.fileName);
+        }
+      }, idx * 450);
+    });
+    showToast(`Saving ${items.length} clips to your device...`);
+  }, [showToast, triggerFileDownload]);
 
   const handleCancelExport = () => {
     exportAbortRef.current?.abort();
@@ -1927,7 +2238,7 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-clip bg-[#0B0D12] text-[#F1F5F9]">
-      {/* Hidden persistent video & music elements */}
+      {/* Persistent off-screen (non display:none!) video decoder so Android Chrome/Brave hardware-decodes frames on every seek & play */}
       {videoSource && (
         <video
           ref={videoRef}
@@ -1935,12 +2246,24 @@ export default function App() {
           playsInline
           preload="auto"
           onLoadedData={() => renderCurrentCanvasFrame()}
+          onCanPlay={() => renderCurrentCanvasFrame()}
+          onPlaying={() => {
+            setIsPlaying(true);
+            renderCurrentCanvasFrame();
+          }}
+          onPause={() => setIsPlaying(false)}
           onSeeked={() => renderCurrentCanvasFrame()}
+          onTimeUpdate={() => {
+            if (videoRef.current) {
+              setCurrentTime(videoRef.current.currentTime);
+            }
+            renderCurrentCanvasFrame();
+          }}
           onEnded={() => {
             musicAudioRef.current?.pause();
             setIsPlaying(false);
           }}
-          className="hidden"
+          className="pointer-events-none fixed left-0 top-0 -z-10 h-0.5 w-0.5 opacity-[0.001]"
         />
       )}
       {musicTrack && <audio ref={musicAudioRef} src={musicTrack.url} preload="auto" className="hidden" />}
@@ -2214,6 +2537,9 @@ export default function App() {
             onExportSpecificClip={(clip) =>
               handleExportClip(exportQuality, exportFps, clip, 'mp4')
             }
+            onBatchExportClips={(selectedList) =>
+              handleBatchExportClips(selectedList, exportQuality, exportFps)
+            }
             onDeleteClip={handleDeleteClip}
             onAddCustomClip={() => {
               handleAddCustomClip();
@@ -2364,11 +2690,14 @@ export default function App() {
             />
 
             {/* Center Pane: Live WYSIWYG Canvas Monitor + NLE Timeline */}
-            <section className="flex min-w-0 flex-1 flex-col bg-[#090B10]">
-              {/* Quiet Context, Quick Ratio Switcher & Language Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] px-4 py-2 text-xs text-[#94A3B8]">
+            <section
+              ref={monitorSectionRef}
+              className="flex min-w-0 flex-1 flex-col bg-[#090B10]"
+            >
+              {/* Quiet Context, Quick Ratio Switcher, 30/60 FPS Toggle & Language Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 text-xs text-[#94A3B8]">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="max-w-[160px] truncate font-medium text-[#E2E8F0] sm:max-w-[220px]">
+                  <span className="max-w-[140px] truncate font-medium text-[#E2E8F0] sm:max-w-[210px]">
                     {videoSource.name}
                   </span>
                   <span aria-hidden="true">·</span>
@@ -2378,40 +2707,64 @@ export default function App() {
                 </div>
 
                 {activeClip && (
-                  <div className="flex items-center gap-1 rounded-md border border-white/10 bg-[#131720] p-0.5">
-                    {(
-                      [
-                        { id: 'original', label: 'Original' },
-                        { id: '9:16', label: '9:16' },
-                        { id: '4:5', label: '4:5' },
-                        { id: '1:1', label: '1:1' },
-                        { id: '16:9', label: '16:9' },
-                      ] as Array<{ id: AspectRatioKey; label: string }>
-                    ).map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() =>
-                          handleUpdateClip(activeClip.id, (prev) => ({
-                            ...prev,
-                            style: {
-                              ...prev.style,
-                              aspectRatio: r.id,
-                              ...(prev.style.fitMode !== 'cover'
-                                ? { zoom: 1, panX: 0, panY: 0 }
-                                : {}),
-                            },
-                          }))
-                        }
-                        className={`rounded px-2 py-0.5 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          activeClip.style.aspectRatio === r.id
-                            ? 'bg-[#A3F01C] font-semibold text-[#0B0D12]'
-                            : 'text-[#94A3B8] hover:text-white'
-                        }`}
-                      >
-                        {r.label}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-0.5 rounded-md border border-white/10 bg-[#131720] p-0.5">
+                      {(
+                        [
+                          { id: 'original', label: 'Original' },
+                          { id: '9:16', label: '9:16' },
+                          { id: '4:5', label: '4:5' },
+                          { id: '1:1', label: '1:1' },
+                          { id: '16:9', label: '16:9' },
+                        ] as Array<{ id: AspectRatioKey; label: string }>
+                      ).map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() =>
+                            handleUpdateClip(activeClip.id, (prev) => ({
+                              ...prev,
+                              style: {
+                                ...prev.style,
+                                aspectRatio: r.id,
+                                ...(prev.style.fitMode !== 'cover'
+                                  ? { zoom: 1, panX: 0, panY: 0 }
+                                  : {}),
+                              },
+                            }))
+                          }
+                          className={`rounded px-2 py-0.5 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            activeClip.style.aspectRatio === r.id
+                              ? 'bg-[#A3F01C] font-semibold text-[#0B0D12]'
+                              : 'text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Quick 30 FPS / 60 FPS Toggle visible on mobile & desktop */}
+                    <div
+                      role="group"
+                      aria-label="Export frame rate"
+                      className="inline-flex items-center rounded-md border border-white/10 bg-[#131720] p-0.5"
+                    >
+                      {([30, 60] as ExportFps[]).map((fps) => (
+                        <button
+                          key={fps}
+                          type="button"
+                          onClick={() => setExportFps(fps)}
+                          className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            exportFps === fps
+                              ? 'bg-[#A3F01C] text-[#0B0D12]'
+                              : 'text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          {fps}fps
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -2649,11 +3002,17 @@ export default function App() {
         onClose={closeExportModal}
         onShareApp={handleShareApp}
         onCopyCaptionToast={showToast}
+        onDownloadAllBatch={handleDownloadAllBatch}
         onRetry={(qualityOverride) => {
           if (!exportJob) return;
-          const retryClip = clips.find((c) => c.id === exportJob.clipId) ?? activeClip;
           const nextQuality = qualityOverride ?? exportJob.quality;
           if (qualityOverride) setExportQuality(qualityOverride);
+          if (exportJob.batchItems && exportJob.batchItems.length > 1) {
+            const batchList = lastBatchClipsRef.current.length > 0 ? lastBatchClipsRef.current : clips;
+            handleBatchExportClips(batchList, nextQuality, exportJob.fps);
+            return;
+          }
+          const retryClip = clips.find((c) => c.id === exportJob.clipId) ?? activeClip;
           if (retryClip) {
             handleExportClip(nextQuality, exportJob.fps, retryClip, exportJob.format);
           }

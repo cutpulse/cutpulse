@@ -95,6 +95,9 @@ export interface ClipScoreBreakdown {
   emotionalPull: number;
   retention: number;
   energy: number;
+  action?: number;
+  lighting?: number;
+  sound?: number;
 }
 
 export interface AutoEditOptions {

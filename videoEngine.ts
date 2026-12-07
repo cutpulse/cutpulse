@@ -821,7 +821,17 @@ export async function extractKeyframesFromVideo(
     video.src = videoUrl;
     video.muted = true;
     video.playsInline = true;
+    video.setAttribute('playsinline', 'true');
     video.preload = 'auto';
+    video.style.position = 'fixed';
+    video.style.left = '0';
+    video.style.top = '0';
+    video.style.width = '2px';
+    video.style.height = '2px';
+    video.style.opacity = '0.001';
+    video.style.pointerEvents = 'none';
+    video.style.zIndex = '-1';
+    document.body.appendChild(video);
 
     const rawFrames: Array<{ timestamp: number; dataUrl: string; rawDiff: number }> = [];
     const canvas = document.createElement('canvas');
@@ -832,6 +842,11 @@ export async function extractKeyframesFromVideo(
     const diffCtx = diffCanvas.getContext('2d', { willReadFrequently: true });
 
     if (!ctx || !diffCtx) {
+      try {
+        if (video.parentNode) video.parentNode.removeChild(video);
+      } catch {
+        // ignore
+      }
       reject(new Error('Unable to initialize canvas for frame extraction.'));
       return;
     }
@@ -858,6 +873,11 @@ export async function extractKeyframesFromVideo(
       video.pause();
       video.removeAttribute('src');
       video.load();
+      try {
+        if (video.parentNode) video.parentNode.removeChild(video);
+      } catch {
+        // ignore
+      }
     };
 
     const finish = () => {
@@ -1018,20 +1038,43 @@ export async function captureBestFramesForClips(
   video.src = videoUrl;
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute('playsinline', 'true');
   video.preload = 'auto';
+  video.style.position = 'fixed';
+  video.style.left = '0';
+  video.style.top = '0';
+  video.style.width = '2px';
+  video.style.height = '2px';
+  video.style.opacity = '0.001';
+  video.style.pointerEvents = 'none';
+  video.style.zIndex = '-1';
+  document.body.appendChild(video);
 
-  await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(() => resolve(), 6000);
-    video.onloadeddata = () => {
-      window.clearTimeout(timer);
-      resolve();
-    };
-    video.onerror = () => {
-      window.clearTimeout(timer);
-      reject(new Error('Could not decode video for auto-capture.'));
-    };
-    video.load();
-  });
+  const detach = () => {
+    try {
+      if (video.parentNode) video.parentNode.removeChild(video);
+    } catch {
+      // ignore
+    }
+  };
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => resolve(), 8000);
+      video.onloadeddata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('Could not decode video for auto-capture.'));
+      };
+      video.load();
+    });
+  } catch (err) {
+    detach();
+    throw err;
+  }
 
   const results: Array<{
     clipId: string;
@@ -1045,7 +1088,10 @@ export async function captureBestFramesForClips(
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  if (!ctx) return results;
+  if (!ctx) {
+    detach();
+    return results;
+  }
 
   try {
     for (const clip of clips.slice(0, 15)) {
@@ -1059,7 +1105,7 @@ export async function captureBestFramesForClips(
           const timer = window.setTimeout(() => {
             video.removeEventListener('seeked', onSeeked);
             resolve();
-          }, 1500);
+          }, 3000);
           const onSeeked = () => {
             window.clearTimeout(timer);
             video.removeEventListener('seeked', onSeeked);
@@ -1114,6 +1160,7 @@ export async function captureBestFramesForClips(
     video.pause();
     video.removeAttribute('src');
     video.load();
+    detach();
   }
 
   return results;
