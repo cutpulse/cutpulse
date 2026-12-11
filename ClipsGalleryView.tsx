@@ -584,7 +584,10 @@ export const ClipsGalleryView: React.FC<ClipsGalleryViewProps> = ({
 
       {/* Sticky Selected / Multi-Clip Download, Resolution & 30/60 FPS Action Bar */}
       {selectedClip && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/12 bg-[#0F131C]/95 px-3.5 py-2.5 sm:px-6 sm:py-3 backdrop-blur">
+        <div
+          className="fixed inset-x-0 bottom-[60px] z-30 border-t border-white/12 bg-[#0F131C]/95 px-3.5 py-2.5 sm:px-6 sm:py-3 backdrop-blur md:bottom-0"
+          style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+        >
           <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 sm:gap-4">
             <div className="flex min-w-0 w-full items-center gap-2 sm:w-auto sm:gap-3">
               {checkedClips.length > 1 ? (

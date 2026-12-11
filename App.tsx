@@ -11,6 +11,7 @@ import {
   HelpCircle,
   MessageSquare,
   Loader2,
+  WifiOff,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
@@ -70,6 +71,8 @@ import { AuthGate } from './components/AuthGate';
 import { LegalCompliancePages, type LegalRoute } from './components/LegalCompliancePages';
 import { FeedbackModal } from './components/FeedbackModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { detectInstalledAppMode } from './hooks/usePWAInstall';
 import {
   OnboardingTour,
   isOnboardingCompleted,
@@ -87,6 +90,7 @@ type WorkspaceView = 'studio' | 'clips' | 'publishing' | 'stills';
 const VIDEO_EXT_REGEX = /\.(mp4|webm|mov|m4v|mkv|ogv|mpeg|mpg|3gp)$/i;
 const AUDIO_EXT_REGEX = /\.(mp3|wav|m4a|aac|ogg|weba|flac)$/i;
 const MAX_HISTORY = 25;
+const GUEST_ACCESS_KEY = 'cutpulse_guest_studio_v1';
 
 function getLegalRoute(pathname: string): LegalRoute | null {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -99,6 +103,17 @@ function getLegalRoute(pathname: string): LegalRoute | null {
 export default function App() {
   // Client-side routing for Google Play compliance pages (/privacy, /terms, /delete-account)
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
+  const [isNativeApp] = useState<boolean>(() => detectInstalledAppMode());
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [guestAccess, setGuestAccess] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GUEST_ACCESS_KEY) === '1' || detectInstalledAppMode();
+    } catch {
+      return detectInstalledAppMode();
+    }
+  });
 
   // Firebase Account-Only Auth state (NEVER stores uploaded or exported videos)
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -578,11 +593,29 @@ export default function App() {
     };
   }, []);
 
+  // Live online/offline listener so on-device editing continues seamlessly in airplane mode
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   // Firebase Auth listener — hydrates basic account profile, claims & server-verified Developer/Admin bypass
   useEffect(() => {
     let active = true;
+    // Offline/slow-network safety guard so installed app never stalls on splash when offline
+    const offlineGuard = window.setTimeout(() => {
+      if (active) setAuthResolved(true);
+    }, 2200);
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
+      window.clearTimeout(offlineGuard);
       setAuthUser(user);
       if (!user) {
         setAccountProfile(null);
@@ -619,6 +652,7 @@ export default function App() {
     });
     return () => {
       active = false;
+      window.clearTimeout(offlineGuard);
       unsubscribe();
     };
   }, []);
@@ -628,7 +662,8 @@ export default function App() {
     authUser && (clientDevAccess.isDeveloper || serverDeveloperAccess === true)
   );
   const isAdmin = isDeveloper;
-  const hasStudioAccess = isDeveloper || Boolean(authUser && accountProfile?.acceptedTerms === true);
+  const hasStudioAccess =
+    isDeveloper || guestAccess || Boolean(authUser && accountProfile?.acceptedTerms === true);
 
   // Automatically disable forced CutPulse watermark for Developer/Admin (keep default on for regular users)
   useEffect(() => {
@@ -2189,7 +2224,7 @@ export default function App() {
     );
   }
 
-  // Mandatory Account + Terms & Privacy Policy Gate — bypassed automatically when verified Developer/Admin is signed in
+  // Welcome & Optional Account Entry — bypassed automatically in installed app mode, guest studio, or Developer/Admin
   if (!hasStudioAccess) {
     return (
       <>
@@ -2206,6 +2241,22 @@ export default function App() {
             setAuthUser(devUser);
             setServerDeveloperAccess(true);
             setAuthResolved(true);
+          }}
+          onContinueAsGuest={(launchDemo) => {
+            try {
+              localStorage.setItem(GUEST_ACCESS_KEY, '1');
+            } catch {
+              // ignore storage restrictions
+            }
+            setGuestAccess(true);
+            if (launchDemo) {
+              showToast('Opening interactive demo studio...');
+              requestAnimationFrame(() => {
+                void handleGenerateDemoVideo();
+              });
+            } else {
+              showToast('Entered Offline Guest Studio — drop or pick any video');
+            }
           }}
           onSignedOut={() => {
             setAccountProfile(null);
@@ -2283,15 +2334,27 @@ export default function App() {
 
       {/* Top Bar */}
       <header className="sticky top-0 z-30 flex h-14 w-full min-w-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0B0D12]/95 px-3 sm:gap-4 sm:px-6 backdrop-blur">
-        {/* Zone 1: Logo */}
-        <button
-          type="button"
-          onClick={() => navigateView('studio')}
-          className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3F01C] shrink-0"
-          aria-label="CutPulse home"
-        >
-          <CutPulseLogo variant="navbar" />
-        </button>
+        {/* Zone 1: Mobile In-App Back + Logo */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canGoBack && (
+            <button
+              type="button"
+              onClick={handleGoBack}
+              aria-label="Go back to previous screen"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-[#141822] text-[#A3F01C] transition-transform active:scale-95 md:hidden"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigateView('studio')}
+            className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3F01C] shrink-0"
+            aria-label="CutPulse home"
+          >
+            <CutPulseLogo variant="navbar" />
+          </button>
+        </div>
 
         {/* Zone 2: Navigation */}
         <nav aria-label="Workspace navigation" className="hidden items-center gap-6 md:flex">
@@ -2456,62 +2519,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile View Switcher with In-App Back Button */}
-      <div className="flex w-full items-center justify-around gap-2 overflow-x-auto border-b border-white/[0.08] bg-[#10131B] px-3 py-2 md:hidden">
-        {canGoBack && (
-          <button
-            type="button"
-            onClick={handleGoBack}
-            aria-label="Go back to previous page"
-            className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#171C28] px-2 py-1 text-xs font-medium text-[#A3F01C] whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back</span>
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => navigateView('studio')}
-          className={`text-xs font-medium whitespace-nowrap ${
-            view === 'studio' ? 'text-white' : 'text-[#94A3B8]'
-          }`}
-        >
-          {t.navStudio}
-        </button>
-        {videoSource && (
-          <button
-            type="button"
-            onClick={() => navigateView('clips')}
-            className={`text-xs font-medium whitespace-nowrap ${
-              view === 'clips' ? 'text-white' : 'text-[#94A3B8]'
-            }`}
-          >
-            Clips ({clips.length})
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => navigateView('publishing')}
-          className={`text-xs font-medium whitespace-nowrap ${
-            view === 'publishing' ? 'text-white' : 'text-[#94A3B8]'
-          }`}
-        >
-          {t.navPublishingKit}
-        </button>
-        <button
-          type="button"
-          data-tour="nav-stills"
-          onClick={() => navigateView('stills')}
-          className={`text-xs font-medium whitespace-nowrap ${
-            view === 'stills' ? 'text-white' : 'text-[#94A3B8]'
-          }`}
-        >
-          {t.navCapturedStills} ({stills.length})
-        </button>
-      </div>
+      {/* Offline On-Device Mode Notice (only visible when device has no internet) */}
+      {isOffline && (
+        <div className="flex items-center justify-center gap-2 border-b border-[#A3F01C]/20 bg-[#121821] px-4 py-1.5 text-[11px] font-medium text-[#CBD5E1]">
+          <WifiOff className="h-3.5 w-3.5 shrink-0 text-[#A3F01C]" />
+          <span>Offline Studio Active — local AI clipping, editing &amp; 30/60 FPS export work without internet.</span>
+        </div>
+      )}
 
       {/* Main Workspace Area */}
-      <main className="flex flex-1 flex-col">
+      <main className="flex flex-1 flex-col pb-[76px] md:pb-0">
         {view === 'clips' ? (
           <ClipsGalleryView
             videoUrl={videoSource?.url ?? null}
@@ -2613,54 +2630,56 @@ export default function App() {
               errorMessage={intakeError}
               isDeveloper={isDeveloper}
             />
-            {/* Clean Legal, Feedback & Guide Footer */}
-            <footer className="border-t border-white/[0.06] px-6 py-4 text-center text-xs text-[#64748B]">
-              <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-4">
-                <span>CutPulse Studio</span>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={handleReplayGuide}
-                  className="inline-flex items-center gap-1 hover:text-[#A3E635] hover:underline cursor-pointer"
-                >
-                  <HelpCircle className="h-3 w-3" />
-                  <span>How to Use</span>
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => openModalWithHistory('feedback')}
-                  className="inline-flex items-center gap-1 hover:text-white hover:underline cursor-pointer"
-                >
-                  <MessageSquare className="h-3 w-3" />
-                  <span>Feedback / Request Feature</span>
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => navigatePath('/privacy')}
-                  className="hover:text-white hover:underline"
-                >
-                  Privacy Policy
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => navigatePath('/terms')}
-                  className="hover:text-white hover:underline"
-                >
-                  Terms of Service
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => navigatePath('/delete-account')}
-                  className="hover:text-white hover:underline"
-                >
-                  Account & Data Deletion
-                </button>
-              </div>
-            </footer>
+            {/* Clean Legal, Feedback & Guide Footer (hidden inside installed Android/Capacitor app; accessible via Account tab) */}
+            {!isNativeApp && (
+              <footer className="border-t border-white/[0.06] px-6 py-4 text-center text-xs text-[#64748B]">
+                <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-4">
+                  <span>CutPulse Studio</span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={handleReplayGuide}
+                    className="inline-flex items-center gap-1 hover:text-[#A3E635] hover:underline cursor-pointer"
+                  >
+                    <HelpCircle className="h-3 w-3" />
+                    <span>How to Use</span>
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => openModalWithHistory('feedback')}
+                    className="inline-flex items-center gap-1 hover:text-white hover:underline cursor-pointer"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    <span>Feedback / Request Feature</span>
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => navigatePath('/privacy')}
+                    className="hover:text-white hover:underline"
+                  >
+                    Privacy Policy
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => navigatePath('/terms')}
+                    className="hover:text-white hover:underline"
+                  >
+                    Terms of Service
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => navigatePath('/delete-account')}
+                    className="hover:text-white hover:underline"
+                  >
+                    Account & Data Deletion
+                  </button>
+                </div>
+              </footer>
+            )}
           </div>
         ) : (
           /* Active 3-Pane Pro Video Editing Studio */
@@ -3019,12 +3038,30 @@ export default function App() {
         }}
       />
 
+      {/* Native-Style Mobile Bottom Tab Navigation */}
+      <MobileBottomNav
+        activeView={view}
+        hasVideo={Boolean(videoSource)}
+        clipsCount={clips.length}
+        stillsCount={stills.length}
+        isSignedIn={Boolean(authUser)}
+        onSelectView={(nextTab) => {
+          if (nextTab === 'clips' && !videoSource) {
+            showToast('Pick a video or tap Try Demo to generate clips');
+            navigateView('studio');
+            return;
+          }
+          navigateView(nextTab);
+        }}
+        onOpenAccount={() => openModalWithHistory('account')}
+      />
+
       {/* Quiet Toast Feedback */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 rounded-lg border border-white/15 bg-[#171C28] px-4 py-2.5 text-xs font-medium text-white shadow-xl"
+          className="fixed bottom-20 right-4 left-4 z-50 mx-auto max-w-sm rounded-lg border border-white/15 bg-[#171C28] px-4 py-2.5 text-center text-xs font-medium text-white shadow-xl md:bottom-5 md:left-auto md:right-5 md:mx-0 md:text-left"
         >
           {toastMessage}
         </div>
